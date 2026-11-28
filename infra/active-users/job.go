@@ -253,20 +253,19 @@ func (j *job) read(ctx context.Context, o bucket.Object, listDay time.Time) (cac
 		return cachedList{}, false, nil
 	}
 	from, end := listDay.Add(-listTimeSlack), listDay.Add(day)
-	phones := make(map[string]store.PhoneSeen, len(f.Phones))
-	var bad []string
+	var odd []string
 	for name, s := range f.Phones {
 		if s.First.Before(from) || s.Last.Before(s.First) || !s.Last.Before(end) {
-			bad = append(bad, name)
-			continue
+			s.First = s.Last
+			f.Phones[name] = s
+			odd = append(odd, name)
 		}
-		phones[name] = s
 	}
-	if len(bad) > 0 {
-		slices.Sort(bad)
-		j.Logger.Warn("found phones in a list of phones seen whose first or last time is missing, out of order or outside the list's day, so they are not counted from that list", "key", o.Key, "phones", len(bad), "example", bad[0])
+	if len(odd) > 0 {
+		slices.Sort(odd)
+		j.Logger.Warn("found phones in a list of phones seen whose first or last time is missing, out of order or outside the list's day, so only their last time is counted", "key", o.Key, "phones", len(odd), "example", odd[0])
 	}
-	return cachedList{ETag: o.ETag, Phones: phones}, true, nil
+	return cachedList{ETag: o.ETag, Phones: f.Phones}, true, nil
 }
 
 type counts struct {
