@@ -23,6 +23,7 @@ const crashedMsg = "reading a list of phones seen crashed, so this run stops and
 
 const (
 	listSchema     = 1
+	listTimeSlack  = time.Minute
 	parallelReads  = 16
 	defaultTimeout = 100 * time.Second
 	day            = 24 * time.Hour
@@ -120,6 +121,11 @@ func (j *job) run(ctx context.Context) error {
 	return err
 }
 
+type listToRead struct {
+	obj bucket.Object
+	day time.Time
+}
+
 type tally struct {
 	listed, read, skipped int
 }
@@ -159,7 +165,7 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 	oldest := now.Truncate(day).Add(-2 * windows[len(windows)-1].span)
 	next := cache{Schema: cacheSchema, Lists: map[string]cachedList{}}
 	var (
-		toRead []bucket.Object
+		toRead []listToRead
 		t      = tally{listed: len(objs)}
 	)
 	for _, o := range objs {
@@ -182,7 +188,7 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 			next.Lists[o.Key] = cached
 			continue
 		}
-		toRead = append(toRead, o)
+		toRead = append(toRead, listToRead{obj: o, day: listDay})
 	}
 	var (
 		mu   sync.Mutex
@@ -190,7 +196,8 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 		g    errgroup.Group
 	)
 	g.SetLimit(parallelReads)
-	for _, o := range toRead {
+	for _, l := range toRead {
+		o := l.obj
 		g.Go(func() (err error) {
 			defer func() {
 				if err != nil && (ctx.Err() == nil || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)) {
@@ -204,7 +211,7 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 			defer report.RecoverWith(rctx, j.Logger, "reading a list of phones seen", crashedMsg, func() {
 				err = fmt.Errorf("reading the list of phones seen %s crashed", o.Key)
 			})
-			list, ok, err := j.read(rctx, o)
+			list, ok, err := j.read(rctx, o, l.day)
 			mu.Lock()
 			defer mu.Unlock()
 			if ok {
@@ -227,7 +234,7 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 	return next, t, nil
 }
 
-func (j *job) read(ctx context.Context, o bucket.Object) (cachedList, bool, error) {
+func (j *job) read(ctx context.Context, o bucket.Object, listDay time.Time) (cachedList, bool, error) {
 	body, err := j.Store.Get(ctx, o.Key)
 	if errors.Is(err, bucket.ErrNotFound) {
 		j.Logger.Info("a list of phones seen was removed between listing and reading it, so it is not counted", "key", o.Key)
@@ -245,13 +252,21 @@ func (j *job) read(ctx context.Context, o bucket.Object) (cachedList, bool, erro
 		j.Logger.Warn("found a list of phones seen in another format, so it is not counted; it is read again on the next run", "key", o.Key, "schema", f.Schema)
 		return cachedList{}, false, nil
 	}
+	from, end := listDay.Add(-listTimeSlack), listDay.Add(day)
+	phones := make(map[string]store.PhoneSeen, len(f.Phones))
+	var bad []string
 	for name, s := range f.Phones {
-		if s.First.IsZero() || s.Last.Before(s.First) {
-			j.Logger.Warn("found a list of phones seen with a phone whose first or last time is missing or out of order, so the list is not counted; it is read again on the next run", "key", o.Key, "phone", name)
-			return cachedList{}, false, nil
+		if s.First.Before(from) || s.Last.Before(s.First) || !s.Last.Before(end) {
+			bad = append(bad, name)
+			continue
 		}
+		phones[name] = s
 	}
-	return cachedList{ETag: o.ETag, Phones: f.Phones}, true, nil
+	if len(bad) > 0 {
+		slices.Sort(bad)
+		j.Logger.Warn("found phones in a list of phones seen whose first or last time is missing, out of order or outside the list's day, so they are not counted from that list", "key", o.Key, "phones", len(bad), "example", bad[0])
+	}
+	return cachedList{ETag: o.ETag, Phones: phones}, true, nil
 }
 
 type counts struct {
