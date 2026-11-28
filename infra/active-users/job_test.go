@@ -104,11 +104,16 @@ func (f *fakeStore) Get(ctx context.Context, key string) ([]byte, error) {
 
 func (f *fakeStore) putList(t *testing.T, key, etag string, last map[string]time.Time) {
 	t.Helper()
-	pf := store.PhonesSeenFile{Schema: 1, Node: "0a1b", Day: "2026-11-26", Phones: map[string]store.PhoneSeen{}}
+	phones := map[string]store.PhoneSeen{}
 	for name, at := range last {
-		pf.Phones[name] = store.PhoneSeen{First: at.Add(-time.Minute), Last: at}
+		phones[name] = store.PhoneSeen{First: at.Add(-time.Minute), Last: at}
 	}
-	body, err := json.Marshal(pf)
+	f.putSpans(t, key, etag, phones)
+}
+
+func (f *fakeStore) putSpans(t *testing.T, key, etag string, phones map[string]store.PhoneSeen) {
+	t.Helper()
+	body, err := json.Marshal(store.PhonesSeenFile{Schema: 1, Node: "0a1b", Day: "2026-11-26", Phones: phones})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +164,11 @@ func (e env) counts(t *testing.T) string {
 	return string(got)
 }
 
-func wantCounts(dau, wau, mau int) string {
-	return metrics(map[string]int{"24h": dau, "7d": wau, "30d": mau}, testNow)
+func wantCounts(dau, wau, mau, rdau, rwau, rmau int) string {
+	return metrics(counts{
+		active:    map[string]int{"24h": dau, "7d": wau, "30d": mau},
+		recurring: map[string]int{"24h": rdau, "7d": rwau, "30d": rmau},
+	}, testNow)
 }
 
 func listKeyFor(day, node string) string {
@@ -174,15 +182,44 @@ func TestJob_CountsEachUserOnceInEachRollingWindow(t *testing.T) {
 	e.st.putList(t, listKeyFor("2026/11/26", "bb"), `"2"`, map[string]time.Time{"today": testNow.Add(-10 * time.Minute)})
 	e.st.putList(t, listKeyFor("2026/11/25", "aa"), `"3"`, map[string]time.Time{"edge24": testNow.Add(-24*time.Hour + time.Second), "out24": testNow.Add(-24 * time.Hour), "both": testNow.Add(-26 * time.Hour)})
 	e.st.putList(t, listKeyFor("2026/11/20", "cc"), `"4"`, map[string]time.Time{"week": testNow.Add(-6 * 24 * time.Hour)})
-	e.st.putList(t, listKeyFor("2026/10/28", "dd"), `"5"`, map[string]time.Time{"month": testNow.Add(-29 * 24 * time.Hour), "out30": testNow.Add(-30 * 24 * time.Hour)})
+	e.st.putList(t, listKeyFor("2026/10/28", "dd"), `"5"`, map[string]time.Time{"month": testNow.Add(-29 * 24 * time.Hour)})
+	e.st.putList(t, listKeyFor("2026/10/27", "dd"), `"6"`, map[string]time.Time{"out30": testNow.Add(-30 * 24 * time.Hour)})
 	if err := e.run(t); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := e.counts(t), wantCounts(3, 5, 6); got != want {
+	if got, want := e.counts(t), wantCounts(3, 5, 6, 2, 0, 0); got != want {
 		t.Fatalf("textfile = %q, want %q (each user once, the window start excluded)", got, want)
 	}
-	if !strings.Contains(e.log.String(), `msg="counted the active users for the dashboard" dau=3 wau=5 mau=6 lists_listed=5 lists_read=5 lists_skipped=0`) {
+	if !strings.Contains(e.log.String(), `msg="counted the active users for the dashboard" dau=3 wau=5 mau=6 rdau=2 rwau=0 rmau=0 lists_listed=6 lists_read=6 lists_skipped=0`) {
 		t.Fatalf("the count must be logged; log = %q", e.log.String())
+	}
+}
+
+func TestJob_CountsRecurringUsersSeenInTheWindowAndTheOneBefore(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ago := func(d time.Duration) store.PhoneSeen {
+		return store.PhoneSeen{First: testNow.Add(-d - time.Minute), Last: testNow.Add(-d)}
+	}
+	e.st.putSpans(t, listKeyFor("2026/11/26", "aa"), `"1"`, map[string]store.PhoneSeen{
+		"daily": ago(time.Hour), "weekly": ago(time.Hour), "edgeIn": ago(time.Hour), "edgeOut": ago(time.Hour), "nodes": ago(time.Hour), "new": ago(time.Hour),
+	})
+	e.st.putSpans(t, listKeyFor("2026/11/25", "aa"), `"2"`, map[string]store.PhoneSeen{
+		"daily":    ago(30 * time.Hour),
+		"left":     ago(30 * time.Hour),
+		"edgeIn":   {First: testNow.Add(-24 * time.Hour), Last: testNow.Add(-24 * time.Hour)},
+		"spanning": {First: time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC), Last: time.Date(2026, 11, 25, 23, 59, 59, 0, time.UTC)},
+	})
+	e.st.putSpans(t, listKeyFor("2026/11/24", "aa"), `"3"`, map[string]store.PhoneSeen{"edgeOut": {First: testNow.Add(-49 * time.Hour), Last: testNow.Add(-48 * time.Hour)}})
+	e.st.putSpans(t, listKeyFor("2026/11/24", "bb"), `"4"`, map[string]store.PhoneSeen{"nodes": ago(40 * time.Hour)})
+	e.st.putSpans(t, listKeyFor("2026/11/16", "aa"), `"5"`, map[string]store.PhoneSeen{"weekly": ago(10 * 24 * time.Hour)})
+	e.st.putSpans(t, listKeyFor("2026/11/06", "aa"), `"6"`, map[string]store.PhoneSeen{"monthly": ago(20 * 24 * time.Hour)})
+	e.st.putSpans(t, listKeyFor("2026/10/12", "aa"), `"7"`, map[string]store.PhoneSeen{"monthly": ago(45 * 24 * time.Hour)})
+	if err := e.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := e.counts(t), wantCounts(7, 8, 9, 4, 1, 1); got != want {
+		t.Fatalf("textfile = %q, want %q (recurring = seen in the window and in the window of the same length before it, on any node; the earlier window ends at the later one's start)", got, want)
 	}
 }
 
@@ -214,7 +251,7 @@ func TestJob_ReadsOnlyNewOrChangedListsAndForgetsRemovedOnes(t *testing.T) {
 	if got := e.st.takeReads(); !slices.Equal(got, []string{a}) {
 		t.Fatalf("only the changed list may be read, read %v", got)
 	}
-	if got, want := e.counts(t), wantCounts(2, 2, 2); got != want {
+	if got, want := e.counts(t), wantCounts(2, 2, 2, 0, 0, 0); got != want {
 		t.Fatalf("a list gone from the bucket must stop counting: textfile = %q, want %q", got, want)
 	}
 	raw, err := os.ReadFile(e.cache)
@@ -242,21 +279,21 @@ func TestJob_ListsWithoutAnETagAreAlwaysRead(t *testing.T) {
 	}
 }
 
-func TestJob_NeverReadsListsOlderThanTheLongestWindow(t *testing.T) {
+func TestJob_NeverReadsListsOlderThanTheWindowBeforeTheLongest(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.st.putList(t, listKeyFor("2026/10/25", "aa"), `"old"`, map[string]time.Time{"gone": testNow.Add(-32 * 24 * time.Hour)})
-	edge := listKeyFor("2026/10/26", "aa")
-	e.st.putList(t, edge, `"edge"`, map[string]time.Time{"late": time.Date(2026, 10, 27, 0, 0, 30, 0, time.UTC)})
-	in := listKeyFor("2026/10/27", "aa")
-	e.st.putList(t, in, `"in"`, map[string]time.Time{"inside": testNow.Add(-30*24*time.Hour + time.Second)})
+	e.st.putList(t, listKeyFor("2026/09/26", "aa"), `"old"`, map[string]time.Time{"gone": testNow.Add(-61 * 24 * time.Hour)})
+	edge := listKeyFor("2026/09/27", "aa")
+	e.st.putList(t, edge, `"edge"`, map[string]time.Time{"early": testNow.Add(-60*24*time.Hour - time.Hour), "inside": testNow.Add(-60*24*time.Hour + time.Second)})
+	today := listKeyFor("2026/11/26", "aa")
+	e.st.putList(t, today, `"today"`, map[string]time.Time{"inside": testNow.Add(-time.Hour), "gone": testNow.Add(-time.Hour)})
 	if err := e.run(t); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.st.takeReads(); !slices.Equal(got, []string{edge, in}) {
-		t.Fatalf("only lists that can still hold a time in the last 30 days may be read, read %v", got)
+	if got := e.st.takeReads(); !slices.Equal(got, []string{edge, today}) {
+		t.Fatalf("only lists that can still hold a time in the last 60 days may be read, read %v", got)
 	}
-	if got, want := e.counts(t), wantCounts(0, 0, 1); got != want {
+	if got, want := e.counts(t), wantCounts(2, 2, 2, 0, 0, 1); got != want {
 		t.Fatalf("textfile = %q, want %q", got, want)
 	}
 }
@@ -270,7 +307,9 @@ func TestJob_ABrokenCacheIsRebuiltFromTheBucket(t *testing.T) {
 	}{
 		{name: "not JSON", cache: "{", want: `msg="could not decode this node's cache, so every list of phones seen is read from the bucket again"`},
 		{name: "another format", cache: `{"schema":9,"lists":{}}`, want: `msg="this node's cache has another format, so every list of phones seen is read from the bucket again" cache_file=`},
-		{name: "no lists", cache: `{"schema":1}`, want: `msg="this node's cache has another format, so every list of phones seen is read from the bucket again" cache_file=`},
+		{name: "no lists", cache: `{"schema":2}`, want: `msg="this node's cache has another format, so every list of phones seen is read from the bucket again" cache_file=`},
+		{name: "the format without first-seen times", cache: `{"schema":1,"lists":{"` + listKeyFor("2026/11/26", "aa") + `":{"etag":"\"1\"","last":{"x":"2026-11-26T11:00:00Z"}}}}`,
+			want: `msg="this node's cache has another format, so every list of phones seen is read from the bucket again" cache_file=`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,7 +325,7 @@ func TestJob_ABrokenCacheIsRebuiltFromTheBucket(t *testing.T) {
 			if !strings.Contains(e.log.String(), tc.want) {
 				t.Fatalf("the broken cache must be logged; log = %q", e.log.String())
 			}
-			if got, want := e.counts(t), wantCounts(1, 1, 1); got != want {
+			if got, want := e.counts(t), wantCounts(1, 1, 1, 0, 0, 0); got != want {
 				t.Fatalf("textfile = %q, want %q", got, want)
 			}
 		})
@@ -311,7 +350,7 @@ func TestJob_AnUnreadableCacheIsRebuiltFromTheBucket(t *testing.T) {
 			t.Fatalf("log must contain %q; log = %q", want, e.log.String())
 		}
 	}
-	if got, want := e.counts(t), wantCounts(1, 1, 1); got != want {
+	if got, want := e.counts(t), wantCounts(1, 1, 1, 0, 0, 0); got != want {
 		t.Fatalf("textfile = %q, want %q", got, want)
 	}
 }
@@ -325,7 +364,7 @@ func TestJob_FirstRunSaysItHasNoCache(t *testing.T) {
 	if !strings.Contains(e.log.String(), `level=INFO msg="this node has no cache yet, so every list of phones seen is read from the bucket"`) {
 		t.Fatalf("the first run must say why it reads everything; log = %q", e.log.String())
 	}
-	if got, want := e.counts(t), wantCounts(0, 0, 0); got != want {
+	if got, want := e.counts(t), wantCounts(0, 0, 0, 0, 0, 0); got != want {
 		t.Fatalf("no lists must count zero users: textfile = %q, want %q", got, want)
 	}
 }
@@ -363,7 +402,104 @@ func TestJob_SkipsWhatCannotBeCountedAndSaysSo(t *testing.T) {
 	if got := strings.Count(log, `msg="could not decode a list of phones seen`); got != 2 {
 		t.Fatalf("an undecodable list must not be cached, so each run warns again; warned %d times", got)
 	}
-	if got, want := e.counts(t), wantCounts(1, 1, 1); got != want {
+	if got, want := e.counts(t), wantCounts(1, 1, 1, 0, 0, 0); got != want {
+		t.Fatalf("textfile = %q, want %q", got, want)
+	}
+}
+
+func TestJob_SkipsAListInAnotherFormat(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	other := listKeyFor("2026/11/26", "aa")
+	e.st.mu.Lock()
+	e.st.objects[other] = object{body: []byte(`{"schema":2,"node":"0a1b","day":"2026-11-26","phones":{"y":{"first":"2026-11-26T10:00:00Z","last":"2026-11-26T11:00:00Z"}}}`), etag: `"other"`}
+	e.st.mu.Unlock()
+	e.st.putList(t, listKeyFor("2026/11/26", "bb"), `"ok"`, map[string]time.Time{"x": testNow.Add(-time.Hour)})
+	for range 2 {
+		if err := e.run(t); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := `level=WARN msg="found a list of phones seen in another format, so it is not counted; it is read again on the next run" key=` + other + ` schema=2`
+	if got := strings.Count(e.log.String(), want); got != 2 {
+		t.Fatalf("the list must be warned about and not cached, so each run warns again; warned %d times; log = %q", got, e.log.String())
+	}
+	if !strings.Contains(e.log.String(), `lists_listed=2 lists_read=0 lists_skipped=1`) {
+		t.Fatalf("the second run must skip the list again and take the other from the cache; log = %q", e.log.String())
+	}
+	if got, want := e.counts(t), wantCounts(1, 1, 1, 0, 0, 0); got != want {
+		t.Fatalf("textfile = %q, want %q", got, want)
+	}
+}
+
+func TestJob_CountsPhonesWithBadTimesOnlyByTheirLastTime(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		seen   string
+		warned bool
+		want   string
+	}{
+		{name: "no first time", seen: `{"last":"2026-11-26T11:00:00Z"}`, warned: true, want: wantCounts(2, 2, 2, 0, 0, 0)},
+		{name: "no last time", seen: `{"first":"2026-11-26T10:00:00Z"}`, warned: true, want: wantCounts(1, 1, 1, 0, 0, 0)},
+		{name: "last before first", seen: `{"first":"2026-11-26T11:00:00Z","last":"2026-11-26T10:00:00Z"}`, warned: true, want: wantCounts(2, 2, 2, 0, 0, 0)},
+		{name: "first days before the day after the clock stepped back", seen: `{"first":"2026-11-23T10:00:00Z","last":"2026-11-26T10:30:00Z"}`, warned: true, want: wantCounts(2, 2, 2, 0, 0, 0)},
+		{name: "first more than a minute before the day", seen: `{"first":"2026-11-25T23:58:59Z","last":"2026-11-26T10:00:00Z"}`, warned: true, want: wantCounts(2, 2, 2, 0, 0, 0)},
+		{name: "last at the end of the day", seen: `{"first":"2026-11-26T10:00:00Z","last":"2026-11-27T00:00:00Z"}`, warned: true, want: wantCounts(2, 2, 2, 0, 0, 0)},
+		{name: "first just before midnight from a time taken before the day rolled", seen: `{"first":"2026-11-25T23:59:59.97Z","last":"2026-11-25T23:59:59.97Z"}`, want: wantCounts(2, 2, 2, 0, 0, 0)},
+		{name: "first exactly a minute before the day", seen: `{"first":"2026-11-25T23:59:00Z","last":"2026-11-26T11:00:00Z"}`, want: wantCounts(2, 2, 2, 0, 0, 0)},
+		{name: "last just before the end of the day", seen: `{"first":"2026-11-26T10:00:00Z","last":"2026-11-26T23:59:59.999999999Z"}`, want: wantCounts(2, 2, 2, 0, 0, 0)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			key := listKeyFor("2026/11/26", "aa")
+			e.st.mu.Lock()
+			e.st.objects[key] = object{body: []byte(`{"schema":1,"node":"0a1b","day":"2026-11-26","phones":{"bad":` + tc.seen + `,"ok":{"first":"2026-11-26T10:59:00Z","last":"2026-11-26T11:00:00Z"}}}`), etag: `"1"`}
+			e.st.mu.Unlock()
+			for range 2 {
+				if err := e.run(t); err != nil {
+					t.Fatal(err)
+				}
+			}
+			warn := `level=WARN msg="found phones in a list of phones seen whose first or last time is missing, out of order or outside the list's day, so only their last time is counted" key=` + key + ` phones=1 example=bad`
+			want := 0
+			if tc.warned {
+				want = 1
+			}
+			if got := strings.Count(e.log.String(), warn); got != want {
+				t.Fatalf("warned %d times, want %d (the list is cached, so only its read warns); log = %q", got, want, e.log.String())
+			}
+			if !strings.Contains(e.log.String(), `lists_listed=1 lists_read=1 lists_skipped=0`) || !strings.Contains(e.log.String(), `lists_listed=1 lists_read=0 lists_skipped=0`) {
+				t.Fatalf("the list must be counted and then taken from the cache; log = %q", e.log.String())
+			}
+			if got := e.counts(t); got != tc.want {
+				t.Fatalf("textfile = %q, want %q (the phone counts by its last time and is never recurring from a span that does not fit its day)", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestJob_WarnsOnceWithTheCountAndTheFirstNameOfThePhonesWithBadTimes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	key := listKeyFor("2026/11/26", "aa")
+	e.st.mu.Lock()
+	e.st.objects[key] = object{body: []byte(`{"schema":1,"node":"0a1b","day":"2026-11-26","phones":{` +
+		`"zz":{"first":"2026-11-20T10:00:00Z","last":"2026-11-26T11:00:00Z"},` +
+		`"mm":{"last":"2026-11-26T11:00:00Z"},` +
+		`"cc":{"first":"2026-11-24T10:00:00Z","last":"2026-11-26T11:00:00Z"},` +
+		`"ok":{"first":"2026-11-26T10:59:00Z","last":"2026-11-26T11:00:00Z"}}}`), etag: `"1"`}
+	e.st.mu.Unlock()
+	if err := e.run(t); err != nil {
+		t.Fatal(err)
+	}
+	warn := `level=WARN msg="found phones in a list of phones seen whose first or last time is missing, out of order or outside the list's day, so only their last time is counted" key=` + key + ` phones=3 example=cc`
+	if got := strings.Count(e.log.String(), "so only their last time is counted"); got != 1 || !strings.Contains(e.log.String(), warn) {
+		t.Fatalf("one warning per list must give the number of such phones and the first of their names; log = %q", e.log.String())
+	}
+	if got, want := e.counts(t), wantCounts(4, 4, 4, 0, 0, 0); got != want {
 		t.Fatalf("textfile = %q, want %q", got, want)
 	}
 }
@@ -448,7 +584,7 @@ func TestJob_CacheSaveProblemsStillUpdateTheDashboard(t *testing.T) {
 			if want := fmt.Sprintf(tc.wantLog, e.cache); !strings.Contains(e.log.String(), want) {
 				t.Fatalf("log must contain %q; log = %q", want, e.log.String())
 			}
-			if got, want := e.counts(t), wantCounts(1, 1, 1); got != want {
+			if got, want := e.counts(t), wantCounts(1, 1, 1, 0, 0, 0); got != want {
 				t.Fatalf("textfile = %q, want %q", got, want)
 			}
 			if _, err := os.Stat(e.cache); (err == nil) != tc.saved {

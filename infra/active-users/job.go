@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,6 +22,8 @@ import (
 const crashedMsg = "reading a list of phones seen crashed, so this run stops and neither the cache nor the dashboard file is updated"
 
 const (
+	listSchema     = 1
+	listTimeSlack  = time.Minute
 	parallelReads  = 16
 	defaultTimeout = 100 * time.Second
 	day            = 24 * time.Hour
@@ -118,6 +121,11 @@ func (j *job) run(ctx context.Context) error {
 	return err
 }
 
+type listToRead struct {
+	obj bucket.Object
+	day time.Time
+}
+
 type tally struct {
 	listed, read, skipped int
 }
@@ -129,7 +137,7 @@ func (j *job) update(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	counts := count(next, now)
+	n := count(next, now)
 	if err := j.saveCache(next); err != nil {
 		if errors.Is(err, atomicfile.ErrNotFlushed) {
 			j.Logger.Warn("saved this node's cache but could not flush it to disk, so a crash could lose it and the next run would then read the lists again", "cache_file", j.CacheFile, "err", err)
@@ -137,13 +145,14 @@ func (j *job) update(ctx context.Context) error {
 			j.Logger.Warn("could not save this node's cache, so the next run reads the lists again", "cache_file", j.CacheFile, "err", err)
 		}
 	}
-	if err := writeTextfile(j.write, j.Textfile, counts, j.now()); err != nil {
+	if err := writeTextfile(j.write, j.Textfile, n, j.now()); err != nil {
 		if !errors.Is(err, atomicfile.ErrNotFlushed) {
 			return fmt.Errorf("write the dashboard file: %w", err)
 		}
 		j.Logger.Warn("wrote this node's dashboard file but could not flush it to disk, so a crash could lose it until the next run", "textfile", j.Textfile, "err", err)
 	}
-	j.Logger.Info("counted the active users for the dashboard", "dau", counts["24h"], "wau", counts["7d"], "mau", counts["30d"],
+	j.Logger.Info("counted the active users for the dashboard", "dau", n.active["24h"], "wau", n.active["7d"], "mau", n.active["30d"],
+		"rdau", n.recurring["24h"], "rwau", n.recurring["7d"], "rmau", n.recurring["30d"],
 		"lists_listed", t.listed, "lists_read", t.read, "lists_skipped", t.skipped, "textfile", j.Textfile)
 	return nil
 }
@@ -153,10 +162,10 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 	if err != nil {
 		return cache{}, tally{}, fmt.Errorf("list the lists of phones seen: %w", err)
 	}
-	oldest := now.Truncate(day).Add(-windows[len(windows)-1].span - day)
+	oldest := now.Truncate(day).Add(-2 * windows[len(windows)-1].span)
 	next := cache{Schema: cacheSchema, Lists: map[string]cachedList{}}
 	var (
-		toRead []bucket.Object
+		toRead []listToRead
 		t      = tally{listed: len(objs)}
 	)
 	for _, o := range objs {
@@ -179,7 +188,7 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 			next.Lists[o.Key] = cached
 			continue
 		}
-		toRead = append(toRead, o)
+		toRead = append(toRead, listToRead{obj: o, day: listDay})
 	}
 	var (
 		mu   sync.Mutex
@@ -187,7 +196,8 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 		g    errgroup.Group
 	)
 	g.SetLimit(parallelReads)
-	for _, o := range toRead {
+	for _, l := range toRead {
+		o := l.obj
 		g.Go(func() (err error) {
 			defer func() {
 				if err != nil && (ctx.Err() == nil || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)) {
@@ -201,7 +211,7 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 			defer report.RecoverWith(rctx, j.Logger, "reading a list of phones seen", crashedMsg, func() {
 				err = fmt.Errorf("reading the list of phones seen %s crashed", o.Key)
 			})
-			list, ok, err := j.read(rctx, o)
+			list, ok, err := j.read(rctx, o, l.day)
 			mu.Lock()
 			defer mu.Unlock()
 			if ok {
@@ -224,7 +234,7 @@ func (j *job) refresh(ctx context.Context, c cache, now time.Time) (cache, tally
 	return next, t, nil
 }
 
-func (j *job) read(ctx context.Context, o bucket.Object) (cachedList, bool, error) {
+func (j *job) read(ctx context.Context, o bucket.Object, listDay time.Time) (cachedList, bool, error) {
 	body, err := j.Store.Get(ctx, o.Key)
 	if errors.Is(err, bucket.ErrNotFound) {
 		j.Logger.Info("a list of phones seen was removed between listing and reading it, so it is not counted", "key", o.Key)
@@ -238,32 +248,49 @@ func (j *job) read(ctx context.Context, o bucket.Object) (cachedList, bool, erro
 		j.Logger.Warn("could not decode a list of phones seen, so it is not counted; it is read again on the next run", "key", o.Key, "err", err)
 		return cachedList{}, false, nil
 	}
-	list := cachedList{ETag: o.ETag, Last: make(map[string]time.Time, len(f.Phones))}
-	for name, seen := range f.Phones {
-		list.Last[name] = seen.Last
+	if f.Schema != listSchema {
+		j.Logger.Warn("found a list of phones seen in another format, so it is not counted; it is read again on the next run", "key", o.Key, "schema", f.Schema)
+		return cachedList{}, false, nil
 	}
-	return list, true, nil
+	from, end := listDay.Add(-listTimeSlack), listDay.Add(day)
+	var odd []string
+	for name, s := range f.Phones {
+		if s.First.Before(from) || s.Last.Before(s.First) || !s.Last.Before(end) {
+			s.First = s.Last
+			f.Phones[name] = s
+			odd = append(odd, name)
+		}
+	}
+	if len(odd) > 0 {
+		slices.Sort(odd)
+		j.Logger.Warn("found phones in a list of phones seen whose first or last time is missing, out of order or outside the list's day, so only their last time is counted", "key", o.Key, "phones", len(odd), "example", odd[0])
+	}
+	return cachedList{ETag: o.ETag, Phones: f.Phones}, true, nil
 }
 
-func count(c cache, now time.Time) map[string]int {
-	latest := map[string]time.Time{}
+type counts struct {
+	active, recurring map[string]int
+}
+
+func count(c cache, now time.Time) counts {
+	seen := map[string][]store.PhoneSeen{}
 	for _, list := range c.Lists {
-		for name, last := range list.Last {
-			if last.After(latest[name]) {
-				latest[name] = last
-			}
+		for name, s := range list.Phones {
+			seen[name] = append(seen[name], s)
 		}
 	}
-	counts := make(map[string]int, len(windows))
+	n := counts{active: make(map[string]int, len(windows)), recurring: make(map[string]int, len(windows))}
 	for _, w := range windows {
-		from := now.Add(-w.span)
-		n := 0
-		for _, last := range latest {
-			if last.After(from) {
-				n++
+		from, before := now.Add(-w.span), now.Add(-2*w.span)
+		for _, spans := range seen {
+			if !slices.ContainsFunc(spans, func(s store.PhoneSeen) bool { return s.Last.After(from) }) {
+				continue
+			}
+			n.active[w.label]++
+			if slices.ContainsFunc(spans, func(s store.PhoneSeen) bool { return s.Last.After(before) && !s.First.After(from) }) {
+				n.recurring[w.label]++
 			}
 		}
-		counts[w.label] = n
 	}
-	return counts
+	return n
 }
