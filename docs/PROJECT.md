@@ -307,15 +307,16 @@ tunneld's lists of phones seen (§5) and takes the first and last time each phon
 node; a phone still connected across the start of a window counts in both windows. A systemd timer runs it every 15 minutes, at minutes 05, 20, 35 and 50, a
 few minutes after tunneld's quarter-hour uploads, on one or two nodes; the runs share no state, so the nodes may
 run at the same minutes. Each node keeps a cache, `/var/lib/arc-active-users/cache.json` (mode 0600): the first and
-last time seen of every phone in each list it read, with the list's ETag. A run lists `phones-seen/` and reads, 16 at
+last time seen of every phone in each list it read (only the last for a phone whose times do not fit, below), with
+the list's ETag. A run lists `phones-seen/` and reads, 16 at
 a time, only the lists whose day is at most 60 days back and that are new or whose ETag changed (a list without an
 ETag is always read); a list no longer in the bucket drops out of the cache, and a missing, unreadable or undecodable
 cache, or one in another format, only means every list is read again (logged). An object under `phones-seen/` that is not a list, a list whose folder
 is not a real day, a list that cannot be decoded or is in another format (not cached, so read and warned about again
 at the next run) and a list removed between the listing and the read are not counted, and the run goes on. A phone
-whose first or last time in a list is missing, out of order or outside the list's UTC day (a first time up to a minute
-before the day is accepted: tunneld can record one from just before midnight) is left out of that list, with one
-warning when the list is read. The run then saves the cache (a
+whose first time in a list is missing, more than a minute before the list's UTC day (tunneld can record one from just
+before midnight) or after its last time, or whose last time is at or after the end of that day, counts only by its
+last time, with one warning when the list is read. The run then saves the cache (a
 failed save is logged and only makes the next run read the lists again; a save not flushed to disk is logged too,
 as a crash could then lose it) and rewrites the node_exporter textfile
 `arc_active_users.prom` with `arc_active_users{window="24h"|"7d"|"30d"}`,
