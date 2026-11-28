@@ -311,8 +311,11 @@ last time seen of every phone in each list it read, with the list's ETag. A run 
 a time, only the lists whose day is at most 60 days back and that are new or whose ETag changed (a list without an
 ETag is always read); a list no longer in the bucket drops out of the cache, and a missing, unreadable or undecodable
 cache, or one in another format, only means every list is read again (logged). An object under `phones-seen/` that is not a list, a list whose folder
-is not a real day, a list that cannot be decoded, is in another format or has a phone whose first or last time is
-missing or out of order (not cached, so read and warned about again at the next run) and a list removed between the listing and the read are not counted, and the run goes on. The run then saves the cache (a
+is not a real day, a list that cannot be decoded or is in another format (not cached, so read and warned about again
+at the next run) and a list removed between the listing and the read are not counted, and the run goes on. A phone
+whose first or last time in a list is missing, out of order or outside the list's UTC day (a first time up to a minute
+before the day is accepted: tunneld can record one from just before midnight) is left out of that list, with one
+warning when the list is read. The run then saves the cache (a
 failed save is logged and only makes the next run read the lists again; a save not flushed to disk is logged too,
 as a crash could then lose it) and rewrites the node_exporter textfile
 `arc_active_users.prom` with `arc_active_users{window="24h"|"7d"|"30d"}`,
