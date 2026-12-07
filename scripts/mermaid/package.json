@@ -4,7 +4,7 @@
   "dependencies": {
     "@mermaid-js/mermaid-cli": "12.2.0",
     "mermaid": "12.3.0",
-    "puppeteer": "25.19.0"
+    "puppeteer": "26.0.0"
   },
   "allowScripts": {
     "puppeteer": true
