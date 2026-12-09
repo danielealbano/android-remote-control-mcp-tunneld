@@ -203,6 +203,23 @@ func TestJob_Run_SkipsBadLinesAndObjectsInTheConnectionLogs(t *testing.T) {
 	}
 }
 
+func TestJob_Run_AConnectionLogWithAnOverlongLineFailsTheRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.store.putName(t, "p1", testSince, testSince, "gts")
+	key := logKeyAt(testSince, "0a")
+	h.store.putRawLog(key, testNow.Add(-time.Minute), strings.Repeat("x", maxLineBytes+1)+"\n")
+	h.writeOldTextfile(t)
+	err := h.job.run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "read the lines of the connection log "+key) {
+		t.Fatalf("run = %v, want the line read error", err)
+	}
+	h.assertOldTextfileKept(t)
+	if _, ok := h.store.stateBody(); ok {
+		t.Fatal("a failed run must not save a state")
+	}
+}
+
 func TestJob_Run_AStopDuringTheCountryLookupFailsTheRun(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

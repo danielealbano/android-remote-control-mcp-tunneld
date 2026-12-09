@@ -735,7 +735,7 @@
    },
    "options": {
     "view": {
-     "id": "zero",
+     "id": "coords",
      "lat": 20,
      "lon": 0,
      "zoom": 1,

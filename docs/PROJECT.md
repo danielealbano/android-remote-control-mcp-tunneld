@@ -295,7 +295,8 @@ bucket client's usual 30 s, as a connection log can grow to 16 MiB. From each ph
 start it takes the phone name, the address and the time; it gives the address its country from the DB-IP Country
 Lite file tunneld's country bans use (`REGISTERED_PHONES_COUNTRY_FILE`, by default
 `/srv/tunneld/banfiles/dbip-country-lite.csv`) and records the country with the first time the phone connected from
-it. A run starts no new reads 50 s after it started (the listing counts too) and sets the connection logs' read-from time to the upload time of the
+it. The logs are read in batches of 256; a run starts no new batch 50 s after it started (the listing counts too; the
+batch under way finishes) and sets the connection logs' read-from time to the upload time of the
 first log it left, so the next run reads on from there (the first run on a bucket full of logs spreads over several
 runs); once every log is read, the time becomes one hour before the run started. A country file that cannot be read
 changes no country and leaves the connection logs' read-from time as it was, so the next run reads the same logs
