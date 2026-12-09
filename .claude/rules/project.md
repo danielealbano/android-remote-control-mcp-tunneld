@@ -278,7 +278,7 @@ All commits MUST use one of the scopes below. A commit spanning multiple scopes 
 | `e2e` | `e2e/`: testcontainers harness + scenarios; the `support/` test apps + `fixtures/` they drive |
 | `staging` | `staging/`: real-CA staging tier (LE / GTS staging through the reverse SSH tunnel) |
 | `deploy` | `deploy/`: compose, MinIO/Valkey, observability provisioning, fetcher |
-| `scripts` | `deploy/scripts/` + `scripts/` + `infra/`: fetch/gen-ca/dev-tooling scripts, the status-board reporter, the refused-apps report, the registered-phones count, the busy-clients check, the active-users count, the shared Telegram sender |
+| `scripts` | `deploy/scripts/` + `scripts/` + `infra/`: fetch/gen-ca/dev-tooling scripts, the status-board reporter, the refused-apps report, the registered-phones count, the busy-clients check, the active-users count, the shared DB-IP country lookup, the shared Telegram sender |
 | `ci` | `.github/workflows/` |
 | `make` | `Makefile` |
 | `docs` | `docs/` (PROJECT, ARCHITECTURE, PROTOCOL, plans) + `README.md` |

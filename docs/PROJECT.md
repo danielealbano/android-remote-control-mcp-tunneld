@@ -280,19 +280,22 @@ each at its own minute at least 30 minutes apart, so their hourly runs do not up
 if two runs ever overlap (the count the installer starts runs at install time), the next run's merge of the bucket
 and node copies puts back a name the later save left out. A run merges the
 bucket copy and its node copy (names from both, reading again from the older read-from time; countries from both, each
-at its earliest time; the connection logs from the older of their read-from times, or the one copy that has one); when the bucket copy
+at its earliest time; the connection logs from the later of their read-from times, as each copy holds the countries of
+the logs before its time); when the bucket copy
 is missing it starts from the node copy and logs a warning, and it starts a new state only when neither exists. A
 copy that cannot be decoded, or that counts from another day than the one configured, stops the run without
 changing anything. The run then lists `names/` and reads, 16 at a time, only the records of names it has not
 counted yet that were last written no earlier than the read-from time; a counted name stays counted, so it is
 never read again. It adds those with an issuing CA and an `enrolled_at` on or after the day, and sets the read-from
 time to one hour before the run started (the hour covers clock differences between the nodes and the bucket).
-It then lists `tunnel-logs/` and reads, 16 at a time and in the order they were uploaded, the connection logs
-uploaded no earlier than the connection logs' read-from time (every one in a new state). From each phone connection
+It then lists the whole of `tunnel-logs/` (one object per node every 5 minutes, over the 90 days the logs are kept)
+and reads, 16 at a time and in the order they were uploaded, the connection logs uploaded no earlier than the
+connection logs' read-from time (every one in a new state), each read allowed the run's whole 100 s instead of the
+bucket client's usual 30 s, as a connection log can grow to 16 MiB. From each phone connection
 start it takes the phone name, the address and the time; it gives the address its country from the DB-IP Country
 Lite file tunneld's country bans use (`REGISTERED_PHONES_COUNTRY_FILE`, by default
 `/srv/tunneld/banfiles/dbip-country-lite.csv`) and records the country with the first time the phone connected from
-it. A run starts no new reads after 50 s and sets the connection logs' read-from time to the upload time of the
+it. A run starts no new reads 50 s after it started (the listing counts too) and sets the connection logs' read-from time to the upload time of the
 first log it left, so the next run reads on from there (the first run on a bucket full of logs spreads over several
 runs); once every log is read, the time becomes one hour before the run started. A country file that cannot be read
 changes no country and leaves the connection logs' read-from time as it was, so the next run reads the same logs
@@ -300,8 +303,9 @@ again. An object under `tunnel-logs/` that is not a connection log, a line that 
 removed before it is read are logged and skipped. The run saves the state on the node and then in the bucket, and
 rewrites the node_exporter textfile `arc_registered_phones.prom` with the number of counted names, the counted names
 per country they connected from (`arc_registered_phones_by_country{country}`: a name counts in every country it
-connected from, so the countries add up to more than the names, and `country="unknown"` counts those with none on
-record) and the time of the count (`arc_registered_phones_counted_timestamp_seconds`). A new state reads from one hour before the first counted day:
+connected from, so the countries add up to more than the names, and `country="unknown"` counts those with no
+connection on record, or none from an address the country file covers; such a connection is not read again when the
+file is updated) and the time of the count (`arc_registered_phones_counted_timestamp_seconds`). A new state reads from one hour before the first counted day:
 a record is first written when its phone enrolls, so a record last written before that was enrolled before the
 day. A run that fails, or does not finish within 100 s, logs why and leaves the textfile as it was; the state is
 changed only by a run that read the registry without an error (the node copy is still saved when the bucket save
