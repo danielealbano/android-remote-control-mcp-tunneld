@@ -2,21 +2,18 @@ package main
 
 import (
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/danielealbano/android-remote-control-mcp-tunneld/infra/internal/dbip"
 	"github.com/danielealbano/android-remote-control-mcp-tunneld/infra/internal/telegram"
 	"github.com/danielealbano/android-remote-control-mcp-tunneld/internal/report"
 )
@@ -36,83 +33,6 @@ type place struct {
 }
 
 type locator func(ctx context.Context, addrs []netip.Addr) []place
-
-type skippedRows struct {
-	malformed, badAddress, badRange, badCountry int
-}
-
-func (s skippedRows) total() int { return s.malformed + s.badAddress + s.badRange + s.badCountry }
-
-type opener func(path string) (io.ReadCloser, error)
-
-func openFile(path string) (io.ReadCloser, error) { return os.Open(path) }
-
-func countriesOf(ctx context.Context, open opener, path string, addrs []netip.Addr) (found map[netip.Addr]string, skipped skippedRows, err error) {
-	f, err := open(path)
-	if err != nil {
-		return nil, skipped, fmt.Errorf("open the DB-IP country file %s: %w", path, err)
-	}
-	defer func() {
-		if cerr := f.Close(); cerr != nil {
-			found, err = nil, errors.Join(err, fmt.Errorf("close the DB-IP country file %s: %w", path, cerr))
-		}
-	}()
-	sorted := slices.Clone(addrs)
-	slices.SortFunc(sorted, netip.Addr.Compare)
-	sorted = slices.Compact(sorted)
-	r := csv.NewReader(f)
-	r.FieldsPerRecord = -1
-	r.ReuseRecord = true
-	found = make(map[netip.Addr]string, len(sorted))
-	valid := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, skipped, fmt.Errorf("read the DB-IP country file %s: %w", path, err)
-		}
-		rec, err := r.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		var perr *csv.ParseError
-		if err != nil && !errors.As(err, &perr) {
-			return nil, skipped, fmt.Errorf("read the DB-IP country file %s: %w", path, err)
-		}
-		if err != nil || len(rec) < 3 {
-			skipped.malformed++
-			continue
-		}
-		start, e1 := netip.ParseAddr(strings.TrimSpace(rec[0]))
-		end, e2 := netip.ParseAddr(strings.TrimSpace(rec[1]))
-		if e1 != nil || e2 != nil {
-			skipped.badAddress++
-			continue
-		}
-		if start.BitLen() != end.BitLen() || end.Less(start) {
-			skipped.badRange++
-			continue
-		}
-		code := strings.ToUpper(strings.TrimSpace(rec[2]))
-		if !isCountryCode(code) {
-			skipped.badCountry++
-			continue
-		}
-		valid++
-		i, _ := slices.BinarySearchFunc(sorted, start, netip.Addr.Compare)
-		for ; i < len(sorted) && !end.Less(sorted[i]); i++ {
-			if _, done := found[sorted[i]]; !done {
-				found[sorted[i]] = code
-			}
-		}
-	}
-	if valid == 0 {
-		return nil, skipped, fmt.Errorf("the DB-IP country file %s has no valid row", path)
-	}
-	return found, skipped, nil
-}
-
-func isCountryCode(s string) bool {
-	return len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z'
-}
 
 func ownerEndpoint(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
@@ -193,7 +113,7 @@ func lookupBudget(ctx context.Context, budget time.Duration) time.Duration {
 
 type locatorSettings struct {
 	budget time.Duration
-	open   opener
+	open   dbip.Opener
 }
 
 type locatorOption func(*locatorSettings) error
@@ -208,7 +128,7 @@ func withBudget(d time.Duration) locatorOption {
 	}
 }
 
-func withOpener(open opener) locatorOption {
+func withOpener(open dbip.Opener) locatorOption {
 	return func(s *locatorSettings) error {
 		if open == nil {
 			return errors.New("the country file opener is missing")
@@ -219,7 +139,7 @@ func withOpener(open opener) locatorOption {
 }
 
 func newLocator(client *http.Client, logger *slog.Logger, countryFile string, owners *url.URL, opts ...locatorOption) (locator, error) {
-	settings := locatorSettings{budget: ownerBudget, open: openFile}
+	settings := locatorSettings{budget: ownerBudget, open: dbip.OpenFile}
 	for _, opt := range opts {
 		if err := opt(&settings); err != nil {
 			return nil, err
@@ -231,14 +151,14 @@ func newLocator(client *http.Client, logger *slog.Logger, countryFile string, ow
 		for i := range out {
 			out[i] = place{country: unknownPlace, network: unknownPlace}
 		}
-		countries, skipped, err := countriesOf(ctx, open, countryFile, addrs)
+		countries, skipped, err := dbip.Countries(ctx, open, countryFile, addrs)
 		if err != nil {
 			logger.Warn("the DB-IP country file could not be read, so the alert shows every country as unknown", "file", countryFile, "err", err)
 		}
-		if skipped.total() > 0 {
+		if skipped.Total() > 0 {
 			logger.Warn("the DB-IP country file has rows that cannot be used, so addresses that only they cover show their country as unknown",
-				"file", countryFile, "malformed", skipped.malformed, "bad_address", skipped.badAddress, "bad_range", skipped.badRange,
-				"bad_country", skipped.badCountry)
+				"file", countryFile, "malformed", skipped.Malformed, "bad_address", skipped.BadAddress, "bad_range", skipped.BadRange,
+				"bad_country", skipped.BadCountry)
 		}
 		for i, a := range addrs {
 			if code, ok := countries[a]; ok {
