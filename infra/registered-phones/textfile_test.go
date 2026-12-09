@@ -14,7 +14,8 @@ func TestMetrics_Format(t *testing.T) {
 	want := "# HELP arc_registered_phones Phones enrolled since the first counted day that got a certificate, renewed or not, kept even when their name record is gone.\n" +
 		"# TYPE arc_registered_phones gauge\narc_registered_phones 34\n" +
 		"# HELP arc_registered_phones_by_country Phones counted in arc_registered_phones by the country they connected from, by the DB-IP Country Lite file; " +
-		"a phone counts in every country it connected from since the connection logs it read began, and country=\"unknown\" counts the phones with none on record.\n" +
+		"a phone counts in every country it connected from since the connection logs it read began, and country=\"unknown\" counts the phones with no connection on record, " +
+		"or none from an address the country file covers.\n" +
 		"# TYPE arc_registered_phones_by_country gauge\n" +
 		"arc_registered_phones_by_country{country=\"XX\"} 30\narc_registered_phones_by_country{country=\"YY\"} 2\n" +
 		"arc_registered_phones_by_country{country=\"unknown\"} 3\n" +

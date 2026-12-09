@@ -100,6 +100,21 @@ func TestJob_Run_ReadsTheLogsInBatchesWithinItsTime(t *testing.T) {
 	}
 }
 
+func TestJob_Run_ALogLeftWithoutAnUploadTimeKeepsTheReadFromTime(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, withLogBatch(1), withLogTime(0))
+	stored := testNow.Add(-2 * time.Hour)
+	h.store.putState(t, state{EnrolledSince: "2026-11-06", ReadFrom: stored, Names: map[string]time.Time{"p1": testSince}, LogsReadFrom: stored})
+	h.store.putLog(t, logKeyAt(testSince, "0a"), time.Time{}, phoneStart("p1", "192.0.2.7", testSince))
+	h.store.putLog(t, logKeyAt(testSince.Add(time.Hour), "0a"), time.Time{}, phoneStart("p1", "198.51.100.9", testSince))
+	if err := h.job.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.bucketState(t); !s.LogsReadFrom.Equal(stored) || len(s.Countries["p1"]) != 1 {
+		t.Fatalf("state = %+v, want one log read and the read-from time kept", s)
+	}
+}
+
 func TestJob_Run_AnUnreadableCountryFileReadsTheLogsAgainInTheNextRun(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -250,7 +250,7 @@ func (h *harness) bucketState(t *testing.T) state {
 	if !ok {
 		t.Fatal("the bucket has no state")
 	}
-	s, err := decodeState(body, "in the test bucket")
+	s, err := decodeState(body, "in the test bucket", runStops)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func (h *harness) nodeState(t *testing.T) state {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := decodeState(body, "in the test node file")
+	s, err := decodeState(body, "in the test node file", runStops)
 	if err != nil {
 		t.Fatal(err)
 	}

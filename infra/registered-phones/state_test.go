@@ -17,8 +17,8 @@ func TestMergeStates_CountriesAndTheLogsReadFromTime(t *testing.T) {
 		{name: "neither copy has read the logs", want: time.Time{}},
 		{name: "only the first copy has read them", a: late, want: late},
 		{name: "only the second copy has read them", b: late, want: late},
-		{name: "both have, so the older point", a: late, b: early, want: early},
-		{name: "both have, the first older", a: early, b: late, want: early},
+		{name: "both have, so the later point", a: late, b: early, want: late},
+		{name: "both have, the second later", a: early, b: late, want: late},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,13 +52,14 @@ func TestDecodeState_RefusesABadCountryEntry(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := decodeState([]byte(tc.body), "in the test")
-			if err == nil || !strings.Contains(err.Error(), "the state in the test has a country entry that is not a phone name, a country code and a time") {
+			_, err := decodeState([]byte(tc.body), "in the test", runStops)
+			if err == nil || !strings.Contains(err.Error(), "the state in the test has a country entry that is not a phone name, a country code and a time") ||
+				!strings.HasSuffix(err.Error(), runStops) {
 				t.Fatalf("decodeState = %v, want the bad country entry refused", err)
 			}
 		})
 	}
-	s, err := decodeState([]byte(`{"enrolled_since":"2026-11-06","read_from":"2026-11-07T09:00:00Z"}`), "in the test")
+	s, err := decodeState([]byte(`{"enrolled_since":"2026-11-06","read_from":"2026-11-07T09:00:00Z"}`), "in the test", runStops)
 	if err != nil || s.Countries == nil || !s.LogsReadFrom.IsZero() {
 		t.Fatalf("a state from before the countries must decode with none: %+v, %v", s, err)
 	}

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/danielealbano/android-remote-control-mcp-tunneld/infra/internal/bucket"
 )
 
 func envNames(typ reflect.Type) []string {
@@ -148,7 +150,7 @@ func TestExecute_CountsTheRegistry(t *testing.T) {
 	if !strings.Contains(logs.String(), "registered=1 new=1 names_listed=3 names_read=2") {
 		t.Fatalf("logs = %s", logs.String())
 	}
-	saved, err := decodeState(reg.savedState(), "saved in the test bucket")
+	saved, err := decodeState(reg.savedState(), "saved in the test bucket", runStops)
 	if err != nil || names(saved) != "a" {
 		t.Fatalf("saved state = %+v, %v", saved, err)
 	}
@@ -238,6 +240,17 @@ func assertFailureKeepsTheFile(t *testing.T, textfile string, run func(*slog.Log
 	}
 }
 
+func TestBucketConfig_GivesEachReadTheRunsLimit(t *testing.T) {
+	t.Parallel()
+	cfg, err := bucketConfig(bucket.Settings{Endpoint: "http://127.0.0.1:1", Region: "us-east-1", Bucket: "b", AccessKey: "k", SecretKey: "s"})
+	if err != nil || cfg.Timeout != defaultTimeout || cfg.Bucket != "b" {
+		t.Fatalf("config = %+v, %v; want the run's %s per read", cfg, err, defaultTimeout)
+	}
+	if _, err := bucketConfig(bucket.Settings{Region: "us-east-1"}); err == nil {
+		t.Fatal("empty bucket settings must be refused")
+	}
+}
+
 func TestParseArgs_TheHistoryCommand(t *testing.T) {
 	isolateEnv(t)
 	var c cli
@@ -292,6 +305,10 @@ func TestExecute_HistoryFailures(t *testing.T) {
 	isolateEnv(t)
 	statePath := writeStateFile(t, state{EnrolledSince: "2026-11-06", ReadFrom: testNow, Names: map[string]time.Time{"p1": testSince}})
 	out := filepath.Join(t.TempDir(), "history.om")
+	brokenState := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.WriteFile(brokenState, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	base := func(extra ...string) []string {
 		return append([]string{"history", "--state-file=" + statePath, "--from=2026-11-06T00:00:00Z", "--until=2026-11-06T03:00:00Z", "--out=" + out}, extra...)
 	}
@@ -308,6 +325,8 @@ func TestExecute_HistoryFailures(t *testing.T) {
 		{name: "a bad label", args: base("--label=node"), want: `the label \"node\" is not name=value`},
 		{name: "a missing state", args: []string{"history", "--state-file=" + filepath.Join(t.TempDir(), "none.json"), "--from=2026-11-06T00:00:00Z",
 			"--until=2026-11-06T03:00:00Z", "--out=" + out}, want: "read the state"},
+		{name: "a state that does not decode", args: []string{"history", "--state-file=" + brokenState, "--from=2026-11-06T00:00:00Z",
+			"--until=2026-11-06T03:00:00Z", "--out=" + out}, want: "decode the state at " + brokenState + ", so no history is written"},
 		{name: "an empty state path", args: []string{"history", "--state-file=", "--from=2026-11-06T00:00:00Z",
 			"--until=2026-11-06T03:00:00Z", "--out=" + out}, want: "the state file path is empty"},
 		{name: "an output that cannot be created", args: []string{"history", "--state-file=" + statePath, "--from=2026-11-06T00:00:00Z",

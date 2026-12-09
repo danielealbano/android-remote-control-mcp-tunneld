@@ -10,7 +10,7 @@ import (
 const (
 	registeredHelp = "# HELP arc_registered_phones Phones enrolled since the first counted day that got a certificate, renewed or not, kept even when their name record is gone.\n" +
 		"# TYPE arc_registered_phones gauge\n"
-	byCountryHelp = "# HELP arc_registered_phones_by_country Phones counted in arc_registered_phones by the country they connected from, by the DB-IP Country Lite file; a phone counts in every country it connected from since the connection logs it read began, and country=\"unknown\" counts the phones with none on record.\n" +
+	byCountryHelp = "# HELP arc_registered_phones_by_country Phones counted in arc_registered_phones by the country they connected from, by the DB-IP Country Lite file; a phone counts in every country it connected from since the connection logs it read began, and country=\"unknown\" counts the phones with no connection on record, or none from an address the country file covers.\n" +
 		"# TYPE arc_registered_phones_by_country gauge\n"
 	countedHelp = "# HELP arc_registered_phones_counted_timestamp_seconds Time of the count in arc_registered_phones and arc_registered_phones_by_country.\n" +
 		"# TYPE arc_registered_phones_counted_timestamp_seconds gauge\n"

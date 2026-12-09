@@ -97,8 +97,17 @@ func parseArgs(c *cli, args []string) (string, error) {
 	return kctx.Command(), nil
 }
 
+func bucketConfig(s bucket.Settings) (bucket.Config, error) {
+	cfg, err := s.Config()
+	if err != nil {
+		return bucket.Config{}, err
+	}
+	cfg.Timeout = defaultTimeout
+	return cfg, nil
+}
+
 func runOnce(ctx context.Context, c countCmd, logger *slog.Logger, opts ...jobOption) error {
-	bcfg, err := c.S3.Config()
+	bcfg, err := bucketConfig(c.S3)
 	if err != nil {
 		return err
 	}
@@ -150,7 +159,7 @@ func runHistory(c historyCmd) error {
 	if err != nil {
 		return fmt.Errorf("read the state %s: %w", c.StateFile, err)
 	}
-	s, err := decodeState(body, "at "+c.StateFile)
+	s, err := decodeState(body, "at "+c.StateFile, "so no history is written")
 	if err != nil {
 		return err
 	}

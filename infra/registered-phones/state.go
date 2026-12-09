@@ -13,7 +13,10 @@ import (
 	"github.com/danielealbano/android-remote-control-mcp-tunneld/infra/internal/dbip"
 )
 
-const stateKey = "registered-phones/state.json"
+const (
+	stateKey = "registered-phones/state.json"
+	runStops = "so the run stops without changing it"
+)
 
 type state struct {
 	EnrolledSince string                          `json:"enrolled_since"`
@@ -23,13 +26,13 @@ type state struct {
 	Countries     map[string]map[string]time.Time `json:"countries,omitempty"`
 }
 
-func decodeState(body []byte, where string) (state, error) {
+func decodeState(body []byte, where, follows string) (state, error) {
 	var s state
 	if err := json.Unmarshal(body, &s); err != nil {
-		return state{}, fmt.Errorf("decode the state %s, so the run stops without changing it: %w", where, err)
+		return state{}, fmt.Errorf("decode the state %s, %s: %w", where, follows, err)
 	}
 	if s.EnrolledSince == "" || s.ReadFrom.IsZero() {
-		return state{}, fmt.Errorf("the state %s has no first counted day or no read-from time, so the run stops without changing it", where)
+		return state{}, fmt.Errorf("the state %s has no first counted day or no read-from time, %s", where, follows)
 	}
 	if s.Names == nil {
 		s.Names = map[string]time.Time{}
@@ -40,8 +43,8 @@ func decodeState(body []byte, where string) (state, error) {
 	for name, seen := range s.Countries {
 		for code, at := range seen {
 			if name == "" || !dbip.IsCountryCode(code) || at.IsZero() {
-				return state{}, fmt.Errorf("the state %s has a country entry that is not a phone name, a country code and a time (%q, %q), so the run stops without changing it",
-					where, name, code)
+				return state{}, fmt.Errorf("the state %s has a country entry that is not a phone name, a country code and a time (%q, %q), %s",
+					where, name, code, follows)
 			}
 		}
 	}
@@ -56,7 +59,7 @@ func (j *job) bucketState(ctx context.Context) (state, bool, error) {
 	if err != nil {
 		return state{}, false, fmt.Errorf("read the state from the bucket: %w", err)
 	}
-	s, err := decodeState(body, "in the bucket at "+stateKey)
+	s, err := decodeState(body, "in the bucket at "+stateKey, runStops)
 	return s, err == nil, err
 }
 
@@ -68,7 +71,7 @@ func (j *job) nodeState() (state, bool, error) {
 	if err != nil {
 		return state{}, false, fmt.Errorf("read this node's copy of the state: %w", err)
 	}
-	s, err := decodeState(body, "on this node at "+j.StateFile)
+	s, err := decodeState(body, "on this node at "+j.StateFile, runStops)
 	return s, err == nil, err
 }
 
@@ -88,8 +91,8 @@ func (j *job) loadState(ctx context.Context) (state, error) {
 		ok    bool
 	}{{"in the bucket", inBucket, okBucket}, {"on this node", onNode, okNode}} {
 		if c.ok && c.s.EnrolledSince != day {
-			return state{}, fmt.Errorf("the state %s counts from %s but this node is set to count from %s, so the run stops without changing it",
-				c.where, c.s.EnrolledSince, day)
+			return state{}, fmt.Errorf("the state %s counts from %s but this node is set to count from %s, %s",
+				c.where, c.s.EnrolledSince, day, runStops)
 		}
 	}
 	switch {
@@ -116,7 +119,7 @@ func mergeStates(a, b state) state {
 	if b.ReadFrom.Before(m.ReadFrom) {
 		m.ReadFrom = b.ReadFrom
 	}
-	if m.LogsReadFrom.IsZero() || !b.LogsReadFrom.IsZero() && b.LogsReadFrom.Before(m.LogsReadFrom) {
+	if b.LogsReadFrom.After(m.LogsReadFrom) {
 		m.LogsReadFrom = b.LogsReadFrom
 	}
 	for name, at := range a.Names {
