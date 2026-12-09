@@ -702,7 +702,7 @@
    "id": 39,
    "type": "geomap",
    "title": "Registered phones by country",
-   "description": "The registered phones (the Phones registered box) on a world map, one marker per country sized by its phones: a phone counts in every country it connected from, by the DB-IP Country Lite file, since the connection logs it read began. Counted every hour by the registered-phones job (infra/registered-phones); empty when no node has a count newer than two hours. Phones with no connection on record, or none from an address the country file covers, are in the Registered phones per country list as unknown. The node filter does not apply.",
+   "description": "The registered phones (the Phones registered box) on a world map, one marker per country sized by its phones: a phone counts in every country it connected from, by the DB-IP Country Lite file, since the connection logs it read began. Counted every hour by the registered-phones job (infra/registered-phones), taken from the node with the most recent count; empty when no node has a count newer than two hours. Phones with no connection on record, or none from an address the country file covers, are in the Registered phones per country list as unknown. The node filter does not apply.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -720,7 +720,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max by (country) (arc_registered_phones_by_country{country!=\"unknown\"} and on(instance) (time() - arc_registered_phones_counted_timestamp_seconds < 7200))",
+     "expr": "max by (country) (arc_registered_phones_by_country{country!=\"unknown\"} and on(instance) topk(1, arc_registered_phones_counted_timestamp_seconds and (time() - arc_registered_phones_counted_timestamp_seconds < 7200)))",
      "legendFormat": "",
      "instant": true,
      "range": false,
@@ -803,7 +803,7 @@
    "id": 40,
    "type": "table",
    "title": "Registered phones per country",
-   "description": "The registered phones (the Phones registered box) per country they connected from, by the DB-IP Country Lite file, since the connection logs it read began: a phone counts in every country it connected from, so the countries add up to more than the Total row, which counts each phone once; unknown counts the phones with no connection on record, or none from an address the country file covers. Counted every hour by the registered-phones job (infra/registered-phones); empty when no node has a count newer than two hours. The node filter does not apply.",
+   "description": "The registered phones (the Phones registered box) per country they connected from, by the DB-IP Country Lite file, since the connection logs it read began: a phone counts in every country it connected from, so the countries add up to more than the Total row, which counts each phone once; unknown counts the phones with no connection on record, or none from an address the country file covers. Counted every hour by the registered-phones job (infra/registered-phones), every row from the node with the most recent count; empty when no node has a count newer than two hours. The node filter does not apply.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -821,7 +821,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max by (country) (arc_registered_phones_by_country and on(instance) (time() - arc_registered_phones_counted_timestamp_seconds < 7200)) or label_replace(max(arc_registered_phones and (time() - arc_registered_phones_counted_timestamp_seconds < 7200)), \"country\", \"Total\", \"\", \"\")",
+     "expr": "max by (country) (arc_registered_phones_by_country and on(instance) topk(1, arc_registered_phones_counted_timestamp_seconds and (time() - arc_registered_phones_counted_timestamp_seconds < 7200))) or label_replace(max(arc_registered_phones and on(instance) topk(1, arc_registered_phones_counted_timestamp_seconds and (time() - arc_registered_phones_counted_timestamp_seconds < 7200))), \"country\", \"Total\", \"\", \"\")",
      "legendFormat": "",
      "instant": true,
      "range": false,

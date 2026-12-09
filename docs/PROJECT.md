@@ -312,8 +312,9 @@ day. A run that fails, or does not finish within 100 s, logs why and leaves the 
 changed only by a run that read the registry and the connection logs without an error (the node copy is still saved when the bucket save
 fails, and the other way round). The box shows the largest count across the nodes whose count is less than two
 hours old, so a count that stops being renewed — a failing run, or a job that no longer runs — drops off the box
-within two hours, and the box is empty only when no node has a newer one; the map and the list read the countries
-the same way, and the list adds a Total row with the box's count. The map's background tiles are Grafana's default
+within two hours, and the box is empty only when no node has a newer one; the map and the list take every row from the node
+with the most recent count less than two hours old (the unknown row shrinks as a run finds countries, so the largest
+value across the nodes would be the oldest), and the list adds a Total row with that node's count. The map's background tiles are Grafana's default
 basemap (CARTO), loaded by the viewer's browser, so the map needs internet access from the browser. The bucket settings come from tunneld's
 own `/etc/tunneld/tunneld.env` (`TUNNELD_S3_*`, an empty one is refused), the first counted day from
 `/etc/tunneld/registered-phones.env` (`registered-phones.env.example`). `infra/registered-phones/install.sh`
@@ -324,7 +325,8 @@ node's copy of the state and writes them as OpenMetrics for `promtool tsdb creat
 them into Prometheus: a name counts from its enrollment time, and in a country from the later of its enrollment and
 its first time there (`--from`, `--until`, `--step`, by default 2 min, below Prometheus' 5-minute lookback so the
 charts have no gaps; `--label` for each label Prometheus adds when it scrapes the node; `--totals-until` leaves out the
-total and the count time from that time on, where Prometheus already has them). The countries go back only as far as
+total and the count time from that time on, where Prometheus already has them). It is loaded once per node that runs
+the count, each with that node's labels, as the map and the list read the node with the most recent count. The countries go back only as far as
 the connection logs the state was built from.
 
 The active-users count (`infra/active-users/`, built with `make active-users`) fills the DAU, WAU and MAU boxes and
