@@ -43,84 +43,6 @@ func writeCountries(t *testing.T, body string) string {
 	return path
 }
 
-func TestCountriesOf(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		addr string
-		want string
-	}{
-		{name: "the first address of a padded, lower-case row", addr: "192.0.2.0", want: "XX"},
-		{name: "the last address of a range", addr: "192.0.2.255", want: "XX"},
-		{name: "a range listed before a lower one", addr: "198.51.100.7", want: "YY"},
-		{name: "a gap between ranges", addr: "198.51.100.200", want: ""},
-		{name: "before the first range", addr: "10.0.0.1", want: ""},
-		{name: "a row with two fields is skipped", addr: "203.0.113.5", want: ""},
-		{name: "an IPv6 address", addr: "2001:db8:1:2::5", want: "YY"},
-		{name: "an IPv6 address before any IPv6 range", addr: "::1", want: ""},
-		{name: "a row whose country is not two letters is skipped", addr: "203.0.113.20", want: ""},
-		{name: "a row whose country is empty is skipped", addr: "203.0.113.30", want: ""},
-		{name: "a row whose country has three letters is skipped", addr: "203.0.113.50", want: ""},
-		{name: "a row whose country has one letter is skipped", addr: "203.0.113.60", want: ""},
-		{name: "the first of two overlapping rows wins", addr: "203.0.113.45", want: "XX"},
-	}
-	path := writeCountries(t, testCountries)
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			a := netip.MustParseAddr(tc.addr)
-			got, _, err := countriesOf(context.Background(), openFile, path, []netip.Addr{a, a})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if code, ok := got[a]; code != tc.want || ok != (tc.want != "") {
-				t.Fatalf("countriesOf(%s) = %q (found %v), want %q", tc.addr, code, ok, tc.want)
-			}
-		})
-	}
-}
-
-func TestCountriesOf_ManyAddressesInAnyOrder(t *testing.T) {
-	t.Parallel()
-	addrs := []netip.Addr{netip.MustParseAddr("2001:db8:1:2::5"), netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("198.51.100.200"), netip.MustParseAddr("192.0.2.7")}
-	got, skipped, err := countriesOf(context.Background(), openFile, writeCountries(t, testCountries), addrs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[netip.Addr]string{addrs[0]: "YY", addrs[1]: "YY", addrs[3]: "XX"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("countries = %v, want %v", got, want)
-	}
-	if skipped != (skippedRows{malformed: 2, badAddress: 2, badRange: 2, badCountry: 4}) {
-		t.Fatalf("skipped = %+v", skipped)
-	}
-}
-
-func TestCountriesOf_Failures(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		path    func(t *testing.T) string
-		wantErr string
-	}{
-		{name: "a missing file", path: func(t *testing.T) string { return filepath.Join(t.TempDir(), "none.csv") }, wantErr: "open the DB-IP country file"},
-		{name: "a file without a valid row", path: func(t *testing.T) string { return writeCountries(t, "a,b,c\n1.2.3,x,y\n") }, wantErr: "has no valid row"},
-		{name: "a file whose only rows have bad countries", path: func(t *testing.T) string {
-			return writeCountries(t, "192.0.2.0,192.0.2.255,X1\n192.0.2.0,192.0.2.255,\n")
-		}, wantErr: "has no valid row"},
-		{name: "a file whose only rows are reversed", path: func(t *testing.T) string { return writeCountries(t, "192.0.2.255,192.0.2.0,XX\n") }, wantErr: "has no valid row"},
-		{name: "a path that cannot be read", path: func(t *testing.T) string { return t.TempDir() }, wantErr: "read the DB-IP country file"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if _, _, err := countriesOf(context.Background(), openFile, tc.path(t), []netip.Addr{netip.MustParseAddr("192.0.2.7")}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("err = %v, want %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
 func TestOwnerEndpoint(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -161,14 +83,10 @@ type failingClose struct{ io.Reader }
 
 func (failingClose) Close() error { return errors.New("close broke") }
 
-func TestCountriesOf_ACloseErrorDropsTheCountries(t *testing.T) {
+func TestNewLocator_ACloseErrorShowsUnknownCountries(t *testing.T) {
 	t.Parallel()
 	open := func(string) (io.ReadCloser, error) {
 		return failingClose{strings.NewReader("192.0.2.0,192.0.2.255,XX\n")}, nil
-	}
-	got, _, err := countriesOf(context.Background(), open, "countries.csv", []netip.Addr{netip.MustParseAddr("192.0.2.7")})
-	if got != nil || err == nil || !strings.Contains(err.Error(), "close the DB-IP country file countries.csv: close broke") {
-		t.Fatalf("countriesOf = %v, %v; want no countries and the close error", got, err)
 	}
 	base := ownerServer(t, func(w http.ResponseWriter, _ *http.Request) { okOwner(t, w, "X") })
 	logs := &logBuffer{}
@@ -176,16 +94,6 @@ func TestCountriesOf_ACloseErrorDropsTheCountries(t *testing.T) {
 		context.Background(), []netip.Addr{netip.MustParseAddr("192.0.2.7")})
 	if places[0].country != unknownPlace || !strings.Contains(logs.String(), "the DB-IP country file could not be read, so the alert shows every country as unknown") {
 		t.Fatalf("places = %+v, logs = %s", places, logs.String())
-	}
-}
-
-func TestCountriesOf_AStoppedRunEndsTheRead(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	got, _, err := countriesOf(ctx, openFile, writeCountries(t, testCountries), []netip.Addr{netip.MustParseAddr("192.0.2.7")})
-	if got != nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read the DB-IP country file") {
-		t.Fatalf("countriesOf = %v, %v; want no countries and the stop", got, err)
 	}
 }
 

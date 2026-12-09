@@ -278,7 +278,7 @@ All commits MUST use one of the scopes below. A commit spanning multiple scopes 
 | `e2e` | `e2e/`: testcontainers harness + scenarios; the `support/` test apps + `fixtures/` they drive |
 | `staging` | `staging/`: real-CA staging tier (LE / GTS staging through the reverse SSH tunnel) |
 | `deploy` | `deploy/`: compose, MinIO/Valkey, observability provisioning, fetcher |
-| `scripts` | `deploy/scripts/` + `scripts/` + `infra/`: fetch/gen-ca/dev-tooling scripts, the status-board reporter, the refused-apps report, the registered-phones count, the busy-clients check, the active-users count, the shared Telegram sender |
+| `scripts` | `deploy/scripts/` + `scripts/` + `infra/`: fetch/gen-ca/dev-tooling scripts, the status-board reporter, the refused-apps report, the registered-phones count, the busy-clients check, the active-users count, the shared DB-IP country lookup, the shared Telegram sender |
 | `ci` | `.github/workflows/` |
 | `make` | `Makefile` |
 | `docs` | `docs/` (PROJECT, ARCHITECTURE, PROTOCOL, plans) + `README.md` |
@@ -312,7 +312,7 @@ The `Makefile` is the authoritative command surface:
 - `make third-party-licenses` — generate `THIRD_PARTY_LICENSES.txt` (gitignored) from the binary's dependency set
 - `make tidy` — `go mod tidy`
 - `make refused-apps` — `bin/arc-refused-apps`, the daily refused-apps report (`docs/PROJECT.md` §6)
-- `make registered-phones` — `bin/arc-registered-phones`, the hourly count behind the overview's Phones registered box (`docs/PROJECT.md` §6)
+- `make registered-phones` — `bin/arc-registered-phones`, the hourly count behind the overview's Phones registered box and its country map and list (`docs/PROJECT.md` §6)
 - `make busy-clients` — `bin/arc-busy-clients`, the hourly Telegram alert on client addresses with unusually many connections (`docs/PROJECT.md` §6)
 - `make active-users` — `bin/arc-active-users`, the 15-minute count behind the overview's DAU / WAU / MAU and RDAU / RWAU / RMAU boxes (`docs/PROJECT.md` §6)
 - `make tunnel-app` / `make soak-app` — run the app's JVM unit tests (`testDebugUnitTest`) and build its APK fixture (into `fixtures/tunnel-app/` / `fixtures/soak-app/`); `make soak-client` — the soak load client (`docs/PROJECT.md` §7)

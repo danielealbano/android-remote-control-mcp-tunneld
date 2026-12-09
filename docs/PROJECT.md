@@ -234,7 +234,7 @@ They expect every Prometheus target to carry a `node` label (and `service="valke
 exporter targets), host textfile metrics `wireguard_peer_latest_handshake_timestamp_seconds`,
 `wireguard_peer_{receive,transmit}_bytes_total`, `banlist_file_mtime_timestamp_seconds{file}` and
 `arc_refused_app_attempts` / `arc_refused_app_{first,last}_seen_timestamp_seconds{app,key,version,ip}` and
-`arc_registered_phones` / `arc_registered_phones_counted_timestamp_seconds` and
+`arc_registered_phones` / `arc_registered_phones_by_country{country}` / `arc_registered_phones_counted_timestamp_seconds` and
 `arc_active_users{window}` / `arc_recurring_active_users{window}` / `arc_active_users_counted_timestamp_seconds`, and — for
 Health — blackbox-exporter jobs `blackbox-enroll` / `blackbox-connect` (TLS probe of each node's public `:443`
 for the enroll / control host) and `blackbox-healthz` (each node's internal `/healthz`). `deploy/prometheus/` holds the scrape config and alert rules; the compose stack does not run
@@ -269,35 +269,63 @@ node in a config file (`--help` lists its settings).
 
 The registered-phones count (`infra/registered-phones/`, built with `make registered-phones`) fills the Phones
 registered box of the tunneld overview: the phones enrolled since a first counted day
-(`REGISTERED_PHONES_ENROLLED_SINCE`, a UTC day, `YYYY-MM-DD`) that got a certificate, renewed or not. It keeps a
-state, `registered-phones/state.json` in the bucket: the first counted day, a read-from time, and every counted
-name with its enrollment time. The state only grows, so a counted name stays counted even after its name record is
+(`REGISTERED_PHONES_ENROLLED_SINCE`, a UTC day, `YYYY-MM-DD`) that got a certificate, renewed or not. It also fills the
+Registered phones by country map and the Registered phones per country list: the countries those phones connected
+from. It keeps a state, `registered-phones/state.json` in the bucket: the first counted day, a read-from time, every
+counted name with its enrollment time, every country each phone connected from with the first time it did (no
+address), and a read-from time for the connection logs. The state only grows, so a counted name stays counted even after its name record is
 purged, and the tool never deletes it. Each node also keeps the last state it saved, in
 `/var/lib/arc-registered-phones/state.json` (mode 0600). A systemd timer runs it every hour on one or two nodes,
 each at its own minute at least 30 minutes apart, so their hourly runs do not update the state at the same moment;
 if two runs ever overlap (the count the installer starts runs at install time), the next run's merge of the bucket
 and node copies puts back a name the later save left out. A run merges the
-bucket copy and its node copy (names from both, reading again from the older read-from time); when the bucket copy
+bucket copy and its node copy (names from both, reading again from the older read-from time; countries from both, each
+at its earliest time; the connection logs from the later of their read-from times, as each copy holds the countries of
+the logs before its time); when the bucket copy
 is missing it starts from the node copy and logs a warning, and it starts a new state only when neither exists. A
 copy that cannot be decoded, or that counts from another day than the one configured, stops the run without
 changing anything. The run then lists `names/` and reads, 16 at a time, only the records of names it has not
 counted yet that were last written no earlier than the read-from time; a counted name stays counted, so it is
-never read again. It adds those with an issuing CA and an `enrolled_at` on or after the day, sets the read-from
-time to one hour before the run started (the hour covers clock differences between the nodes and the bucket),
-saves the state on the node and then in the bucket, and rewrites the node_exporter textfile
-`arc_registered_phones.prom` with the number of counted names and the time of the count
-(`arc_registered_phones_counted_timestamp_seconds`). A new state reads from one hour before the first counted day:
+never read again. It adds those with an issuing CA and an `enrolled_at` on or after the day, and sets the read-from
+time to one hour before the run started (the hour covers clock differences between the nodes and the bucket).
+It then lists the whole of `tunnel-logs/` (one object per node every 5 minutes, over the 90 days the logs are kept)
+and reads, 16 at a time and in the order they were uploaded, the connection logs uploaded no earlier than the
+connection logs' read-from time (every one in a new state), each read allowed the run's whole 100 s instead of the
+bucket client's usual 30 s, as a connection log can grow to 16 MiB. From each phone connection
+start it takes the phone name, the address and the time; it gives the address its country from the DB-IP Country
+Lite file tunneld's country bans use (`REGISTERED_PHONES_COUNTRY_FILE`, by default
+`/srv/tunneld/banfiles/dbip-country-lite.csv`) and records the country with the first time the phone connected from
+it. The logs are read in batches of 256; a run starts no new batch 50 s after it started (the listing counts too; the
+batch under way finishes) and sets the connection logs' read-from time to the upload time of the
+first log it left, so the next run reads on from there (the first run on a bucket full of logs spreads over several
+runs); once every log is read, the time becomes one hour before the run started. A country file that cannot be read
+changes no country and leaves the connection logs' read-from time as it was, so the next run reads the same logs
+again. An object under `tunnel-logs/` that is not a connection log, a line that is not a connection event, and a log
+removed before it is read are logged and skipped. The run saves the state on the node and then in the bucket, and
+rewrites the node_exporter textfile `arc_registered_phones.prom` with the number of counted names, the counted names
+per country they connected from (`arc_registered_phones_by_country{country}`: a name counts in every country it
+connected from, so the countries add up to more than the names, and `country="unknown"` counts those with no
+connection on record, or none from an address the country file covers; such a connection is not read again when the
+file is updated) and the time of the count (`arc_registered_phones_counted_timestamp_seconds`). A new state reads from one hour before the first counted day:
 a record is first written when its phone enrolls, so a record last written before that was enrolled before the
 day. A run that fails, or does not finish within 100 s, logs why and leaves the textfile as it was; the state is
-changed only by a run that read the registry without an error (the node copy is still saved when the bucket save
+changed only by a run that read the registry and the connection logs without an error (the node copy is still saved when the bucket save
 fails, and the other way round). The box shows the largest count across the nodes whose count is less than two
 hours old, so a count that stops being renewed — a failing run, or a job that no longer runs — drops off the box
-within two hours, and the box is empty only when no node has a newer one. The bucket settings come from tunneld's
+within two hours, and the box is empty only when no node has a newer one; the map and the list read the countries
+the same way, and the list adds a Total row with the box's count. The map's background tiles are Grafana's default
+basemap (CARTO), loaded by the viewer's browser, so the map needs internet access from the browser. The bucket settings come from tunneld's
 own `/etc/tunneld/tunneld.env` (`TUNNELD_S3_*`, an empty one is refused), the first counted day from
 `/etc/tunneld/registered-phones.env` (`registered-phones.env.example`). `infra/registered-phones/install.sh`
 first checks the whole config file (a bad line, no node, or two run minutes less than 30 minutes apart installs
 nothing), then checks on each node that the day is a real calendar day, installs it there with its run minute and
-runs it once (`--help` lists its settings).
+runs it once (`--help` lists its settings). `arc-registered-phones history` rebuilds the counts of a past period from a
+node's copy of the state and writes them as OpenMetrics for `promtool tsdb create-blocks-from openmetrics`, to load
+them into Prometheus: a name counts from its enrollment time, and in a country from the later of its enrollment and
+its first time there (`--from`, `--until`, `--step`, by default 2 min, below Prometheus' 5-minute lookback so the
+charts have no gaps; `--label` for each label Prometheus adds when it scrapes the node; `--totals-until` leaves out the
+total and the count time from that time on, where Prometheus already has them). The countries go back only as far as
+the connection logs the state was built from.
 
 The active-users count (`infra/active-users/`, built with `make active-users`) fills the DAU, WAU and MAU boxes and
 the Active users chart of the tunneld overview: the phones (one per tunnel name) with a control connection in the
