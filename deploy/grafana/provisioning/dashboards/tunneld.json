@@ -699,6 +699,170 @@
    }
   },
   {
+   "id": 39,
+   "type": "geomap",
+   "title": "Registered phones by country",
+   "description": "The registered phones (the Phones registered box) on a world map, one marker per country sized by its phones: a phone counts in every country it connected from, by the DB-IP Country Lite file, since the connection logs it read began. Counted every hour by the registered-phones job (infra/registered-phones); empty when no node has a count newer than two hours. Phones with no connection on record are in the Registered phones per country list as unknown. The node filter does not apply.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 0,
+    "y": 13
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "max by (country) (arc_registered_phones_by_country{country!=\"unknown\"} and on(instance) (time() - arc_registered_phones_counted_timestamp_seconds < 7200))",
+     "legendFormat": "",
+     "instant": true,
+     "range": false,
+     "format": "table"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "options": {
+    "view": {
+     "id": "zero",
+     "lat": 20,
+     "lon": 0,
+     "zoom": 1,
+     "allLayers": true
+    },
+    "controls": {
+     "showZoom": true,
+     "mouseWheelZoom": true,
+     "showAttribution": true
+    },
+    "basemap": {
+     "type": "default",
+     "name": "Basemap",
+     "config": {}
+    },
+    "layers": [
+     {
+      "type": "markers",
+      "name": "Registered phones",
+      "config": {
+       "showLegend": false,
+       "style": {
+        "size": {
+         "field": "Value",
+         "fixed": 5,
+         "min": 4,
+         "max": 30
+        },
+        "color": {
+         "fixed": "dark-green"
+        },
+        "opacity": 0.5,
+        "symbol": {
+         "mode": "fixed",
+         "fixed": "img/icons/marker/circle.svg"
+        },
+        "text": {
+         "mode": "field",
+         "field": "Value",
+         "fixed": ""
+        },
+        "textConfig": {
+         "fontSize": 11,
+         "textAlign": "center",
+         "textBaseline": "middle",
+         "offsetX": 0,
+         "offsetY": 0
+        }
+       }
+      },
+      "location": {
+       "mode": "lookup",
+       "lookup": "country",
+       "gazetteer": "public/gazetteer/countries.json"
+      },
+      "tooltip": true
+     }
+    ],
+    "tooltip": {
+     "mode": "details"
+    }
+   }
+  },
+  {
+   "id": 40,
+   "type": "table",
+   "title": "Registered phones per country",
+   "description": "The registered phones (the Phones registered box) per country they connected from, by the DB-IP Country Lite file, since the connection logs it read began: a phone counts in every country it connected from, so the countries add up to more than the Total row, which counts each phone once; unknown counts the phones with no connection on record. Counted every hour by the registered-phones job (infra/registered-phones); empty when no node has a count newer than two hours. The node filter does not apply.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 12,
+    "y": 13
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "max by (country) (arc_registered_phones_by_country and on(instance) (time() - arc_registered_phones_counted_timestamp_seconds < 7200)) or label_replace(max(arc_registered_phones and (time() - arc_registered_phones_counted_timestamp_seconds < 7200)), \"country\", \"Total\", \"\", \"\")",
+     "legendFormat": "",
+     "instant": true,
+     "range": false,
+     "format": "table"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "indexByName": {
+       "country": 0,
+       "Value": 1
+      },
+      "renameByName": {
+       "country": "Country",
+       "Value": "Phones"
+      }
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "options": {
+    "showHeader": true,
+    "sortBy": [
+     {
+      "displayName": "Phones",
+      "desc": true
+     }
+    ]
+   }
+  },
+  {
    "id": 8,
    "type": "timeseries",
    "title": "Bandwidth per node (in + out)",
@@ -711,7 +875,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 13
+    "y": 23
    },
    "targets": [
     {
@@ -765,7 +929,7 @@
     "h": 8,
     "w": 6,
     "x": 12,
-    "y": 13
+    "y": 23
    },
    "targets": [
     {
@@ -819,7 +983,7 @@
     "h": 8,
     "w": 6,
     "x": 18,
-    "y": 13
+    "y": 23
    },
    "targets": [
     {
@@ -869,7 +1033,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 21
+    "y": 31
    },
    "panels": []
   },
@@ -886,7 +1050,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 22
+    "y": 32
    },
    "interval": "1m",
    "targets": [
@@ -942,7 +1106,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 22
+    "y": 32
    },
    "interval": "1m",
    "targets": [
@@ -998,7 +1162,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 30
+    "y": 40
    },
    "interval": "1m",
    "targets": [
@@ -1054,7 +1218,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 30
+    "y": 40
    },
    "interval": "1m",
    "targets": [
@@ -1110,7 +1274,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 38
+    "y": 48
    },
    "interval": "1m",
    "targets": [
@@ -1166,7 +1330,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 38
+    "y": 48
    },
    "interval": "1m",
    "targets": [
@@ -1222,7 +1386,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 46
+    "y": 56
    },
    "targets": [
     {
@@ -1272,7 +1436,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 54
+    "y": 64
    },
    "panels": []
   },
@@ -1289,7 +1453,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 55
+    "y": 65
    },
    "targets": [
     {
@@ -1343,7 +1507,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 63
+    "y": 73
    },
    "interval": "1m",
    "targets": [
@@ -1399,7 +1563,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 63
+    "y": 73
    },
    "targets": [
     {
@@ -1449,7 +1613,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 71
+    "y": 81
    },
    "panels": []
   },
@@ -1466,7 +1630,7 @@
     "h": 8,
     "w": 8,
     "x": 0,
-    "y": 72
+    "y": 82
    },
    "targets": [
     {
@@ -1520,7 +1684,7 @@
     "h": 8,
     "w": 8,
     "x": 8,
-    "y": 72
+    "y": 82
    },
    "targets": [
     {
@@ -1574,7 +1738,7 @@
     "h": 8,
     "w": 8,
     "x": 16,
-    "y": 72
+    "y": 82
    },
    "targets": [
     {
@@ -1628,7 +1792,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 80
+    "y": 90
    },
    "targets": [
     {
@@ -1682,7 +1846,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 80
+    "y": 90
    },
    "targets": [
     {
@@ -1745,7 +1909,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 88
+    "y": 98
    },
    "interval": "1m",
    "targets": [
