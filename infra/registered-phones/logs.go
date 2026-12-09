@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -27,7 +26,6 @@ const (
 	logsPrefix      = "tunnel-logs/"
 	defaultLogBatch = 256
 	defaultLogTime  = 50 * time.Second
-	maxLineBytes    = 1 << 20
 )
 
 const logCrashedMsg = "reading a connection log crashed, so this run stops and neither the state nor the dashboard file is updated"
@@ -176,10 +174,7 @@ func (j *job) readLog(ctx context.Context, key string) (map[sighting]time.Time, 
 	}
 	part := map[sighting]time.Time{}
 	malformed := 0
-	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
-	for sc.Scan() {
-		line := sc.Bytes()
+	for line := range bytes.Lines(body) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
@@ -204,9 +199,6 @@ func (j *job) readLog(ctx context.Context, key string) (map[sighting]time.Time, 
 		if first, ok := part[k]; !ok || ev.TSStart.Before(first) {
 			part[k] = ev.TSStart
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read the lines of the connection log %s: %w", key, err)
 	}
 	if malformed > 0 {
 		j.Logger.Warn("a connection log has lines that are not connection events, so they are not read", "key", key, "lines", malformed)

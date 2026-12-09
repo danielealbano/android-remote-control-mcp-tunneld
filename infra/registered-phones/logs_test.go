@@ -203,20 +203,22 @@ func TestJob_Run_SkipsBadLinesAndObjectsInTheConnectionLogs(t *testing.T) {
 	}
 }
 
-func TestJob_Run_AConnectionLogWithAnOverlongLineFailsTheRun(t *testing.T) {
+func TestJob_Run_ALongLineIsSkippedAndTheRestOfTheLogIsRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.store.putName(t, "p1", testSince, testSince, "gts")
 	key := logKeyAt(testSince, "0a")
-	h.store.putRawLog(key, testNow.Add(-time.Minute), strings.Repeat("x", maxLineBytes+1)+"\n")
-	h.writeOldTextfile(t)
-	err := h.job.run(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "read the lines of the connection log "+key) {
-		t.Fatalf("run = %v, want the line read error", err)
+	good := string(mustJSON(t, phoneStart("p1", "192.0.2.7", testSince)))
+	h.store.putRawLog(key, testNow.Add(-time.Minute), strings.Repeat("x", 2<<20)+"\n"+good)
+	if err := h.job.run(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	h.assertOldTextfileKept(t)
-	if _, ok := h.store.stateBody(); ok {
-		t.Fatal("a failed run must not save a state")
+	h.assertTextfileCountries(t, 1, []countryCount{{country: "XX", phones: 1}, {country: unknownCountry, phones: 0}})
+	if !strings.Contains(h.logs.String(), `msg="a connection log has lines that are not connection events, so they are not read" key=`+key+" lines=1") {
+		t.Fatalf("logs = %s", h.logs.String())
+	}
+	if s := h.bucketState(t); !s.LogsReadFrom.Equal(testNow.Add(-clockSkew)) {
+		t.Fatalf("logs read from %s, want the run's read-from time", s.LogsReadFrom)
 	}
 }
 
