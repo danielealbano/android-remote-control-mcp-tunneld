@@ -325,8 +325,9 @@ node's copy of the state and writes them as OpenMetrics for `promtool tsdb creat
 them into Prometheus: a name counts from its enrollment time, and in a country from the later of its enrollment and
 its first time there (`--from`, `--until`, `--step`, by default 2 min, below Prometheus' 5-minute lookback so the
 charts have no gaps; `--label` for each label Prometheus adds when it scrapes the node; `--totals-until` leaves out the
-total and the count time from that time on, where Prometheus already has them). It is loaded once per node that runs
-the count, each with that node's labels, as the map and the list read the node with the most recent count. The countries go back only as far as
+total and the count time from that time on, where Prometheus already has them). It is written from one copy of the state (the
+newest) and loaded once per node that runs the count, each with that node's labels, as the map and the list read the
+node with the most recent count. The countries go back only as far as
 the connection logs the state was built from.
 
 The active-users count (`infra/active-users/`, built with `make active-users`) fills the DAU, WAU and MAU boxes and
