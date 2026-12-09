@@ -38,14 +38,17 @@ type jobConfig struct {
 	EnrolledSince time.Time
 	StateFile     string
 	Textfile      string
+	CountryFile   string
 	Logger        *slog.Logger
 }
 
 type job struct {
 	jobConfig
-	now     func() time.Time
-	timeout time.Duration
-	write   fileWriter
+	now      func() time.Time
+	timeout  time.Duration
+	write    fileWriter
+	logBatch int
+	logTime  time.Duration
 }
 
 type jobOption func(*job) error
@@ -80,6 +83,26 @@ func withTimeout(d time.Duration) jobOption {
 	}
 }
 
+func withLogBatch(n int) jobOption {
+	return func(j *job) error {
+		if n <= 0 {
+			return fmt.Errorf("the connection logs read at once %d is not positive", n)
+		}
+		j.logBatch = n
+		return nil
+	}
+}
+
+func withLogTime(d time.Duration) jobOption {
+	return func(j *job) error {
+		if d < 0 {
+			return fmt.Errorf("the time for reading connection logs %s is negative", d)
+		}
+		j.logTime = d
+		return nil
+	}
+}
+
 type tally struct {
 	listed, read, added int
 }
@@ -94,10 +117,13 @@ func newJob(cfg jobConfig, opts ...jobOption) (*job, error) {
 		return nil, errors.New("the state file path is empty")
 	case cfg.Textfile == "":
 		return nil, errors.New("the dashboard file path is empty")
+	case cfg.CountryFile == "":
+		return nil, errors.New("the DB-IP country file path is empty")
 	case cfg.Logger == nil:
 		return nil, errors.New("the logger is missing")
 	}
-	j := &job{jobConfig: cfg, now: time.Now, timeout: defaultTimeout, write: atomicfile.Write}
+	j := &job{jobConfig: cfg, now: time.Now, timeout: defaultTimeout, write: atomicfile.Write,
+		logBatch: defaultLogBatch, logTime: defaultLogTime}
 	for _, opt := range opts {
 		if err := opt(j); err != nil {
 			return nil, err
@@ -126,18 +152,29 @@ func (j *job) update(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	lt, err := j.readLogs(ctx, &s, start)
+	if err != nil {
+		return err
+	}
 	s.ReadFrom = start.Add(-clockSkew)
 	if err := j.saveState(ctx, s); err != nil {
 		return err
 	}
-	if err := writeTextfile(j.write, j.Textfile, len(s.Names), j.now()); err != nil {
+	byCountry := countByCountry(s)
+	if err := writeTextfile(j.write, j.Textfile, len(s.Names), byCountry, j.now()); err != nil {
 		if !errors.Is(err, atomicfile.ErrNotFlushed) {
 			return fmt.Errorf("write the dashboard file: %w", err)
 		}
 		j.Logger.Warn("wrote this node's dashboard file but could not flush it to disk, so a crash could lose it until the next run", "textfile", j.Textfile, "err", err)
 	}
 	j.Logger.Info("counted the registered phones for the dashboard", "registered", len(s.Names), "new", t.added,
-		"names_listed", t.listed, "names_read", t.read, "enrolled_since", s.EnrolledSince, "read_from", s.ReadFrom, "textfile", j.Textfile)
+		"names_listed", t.listed, "names_read", t.read, "enrolled_since", s.EnrolledSince, "read_from", s.ReadFrom,
+		"countries", len(byCountry)-1, "unknown_country", byCountry[len(byCountry)-1].phones, "logs_listed", lt.listed, "logs_read", lt.read,
+		"phone_addresses", lt.sightings, "addresses_without_country", lt.noCountry, "logs_read_from", s.LogsReadFrom, "textfile", j.Textfile)
+	if lt.left > 0 {
+		j.Logger.Info("ran out of this run's time for reading connection logs, so the next run reads on from where this one stopped",
+			"logs_read", lt.read, "logs_left", lt.left, "logs_read_from", s.LogsReadFrom)
+	}
 	return nil
 }
 

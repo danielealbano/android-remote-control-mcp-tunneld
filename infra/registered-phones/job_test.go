@@ -35,14 +35,16 @@ func capturedLog(buf *bytes.Buffer) *slog.Logger {
 }
 
 type fakeStore struct {
-	mu       sync.Mutex
-	objects  map[string][]byte
-	modified map[string]time.Time
-	listErr  error
-	getErr   map[string]error
-	putErr   map[string]error
-	get      func(ctx context.Context, key string) error
-	reads    []string
+	mu         sync.Mutex
+	objects    map[string][]byte
+	modified   map[string]time.Time
+	listErr    error
+	logListErr error
+	getErr     map[string]error
+	putErr     map[string]error
+	get        func(ctx context.Context, key string) error
+	reads      []string
+	logReads   []string
 }
 
 func newFakeStore() *fakeStore {
@@ -54,6 +56,9 @@ func (f *fakeStore) ListObjects(_ context.Context, prefix string) ([]bucket.Obje
 	defer f.mu.Unlock()
 	if f.listErr != nil {
 		return nil, f.listErr
+	}
+	if prefix == logsPrefix && f.logListErr != nil {
+		return nil, f.logListErr
 	}
 	seen := map[string]bool{}
 	for k := range f.objects {
@@ -79,6 +84,9 @@ func (f *fakeStore) Get(ctx context.Context, key string) ([]byte, error) {
 	f.mu.Lock()
 	if strings.HasPrefix(key, namesPrefix) {
 		f.reads = append(f.reads, key)
+	}
+	if strings.HasPrefix(key, logsPrefix) {
+		f.logReads = append(f.logReads, key)
 	}
 	hook := f.get
 	f.mu.Unlock()
@@ -153,6 +161,39 @@ func (f *fakeStore) readKeys() []string {
 	return keys
 }
 
+func (f *fakeStore) logReadKeys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	keys := append([]string(nil), f.logReads...)
+	sort.Strings(keys)
+	return keys
+}
+
+func logKeyAt(start time.Time, node string) string {
+	return fmt.Sprintf("%s%s/%s-%s.jsonl", logsPrefix, start.UTC().Format("2006/01/02"), start.UTC().Format("20060102T150405.000000000Z"), node)
+}
+
+func (f *fakeStore) putLog(t *testing.T, key string, uploaded time.Time, events ...store.Event) {
+	t.Helper()
+	var b strings.Builder
+	for _, ev := range events {
+		b.Write(mustJSON(t, ev))
+		b.WriteByte('\n')
+	}
+	f.putRawLog(key, uploaded, b.String())
+}
+
+func (f *fakeStore) putRawLog(key string, uploaded time.Time, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objects[key] = []byte(body)
+	f.modified[key] = uploaded
+}
+
+func phoneStart(name, ip string, at time.Time) store.Event {
+	return store.Event{Schema: 1, Event: "start", Conn: "0a0b0c0d", Type: "phone", Tunnel: name, TSStart: at, SrcIP: ip, SrcPort: 40000}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	body, err := json.Marshal(v)
@@ -162,26 +203,33 @@ func mustJSON(t *testing.T, v any) []byte {
 	return body
 }
 
+const testCountryRows = "198.51.100.0,198.51.100.255,YY\n192.0.2.0,192.0.2.255,XX\n2001:db8::,2001:db8:ffff:ffff:ffff:ffff:ffff:ffff,YY\n"
+
 type harness struct {
-	store     *fakeStore
-	textfile  string
-	stateFile string
-	logs      *bytes.Buffer
-	job       *job
+	store       *fakeStore
+	textfile    string
+	stateFile   string
+	countryFile string
+	logs        *bytes.Buffer
+	job         *job
 }
 
 func newHarness(t *testing.T, opts ...jobOption) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	h := &harness{store: newFakeStore(), textfile: filepath.Join(dir, "arc_registered_phones.prom"),
-		stateFile: filepath.Join(dir, "state.json"), logs: &bytes.Buffer{}}
+		stateFile: filepath.Join(dir, "state.json"), countryFile: filepath.Join(dir, "dbip-country-lite.csv"), logs: &bytes.Buffer{}}
+	if err := os.WriteFile(h.countryFile, []byte(testCountryRows), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	h.job = h.newJob(t, opts...)
 	return h
 }
 
 func (h *harness) newJob(t *testing.T, opts ...jobOption) *job {
 	t.Helper()
-	j, err := newJob(jobConfig{Store: h.store, EnrolledSince: testSince, StateFile: h.stateFile, Textfile: h.textfile, Logger: capturedLog(h.logs)},
+	j, err := newJob(jobConfig{Store: h.store, EnrolledSince: testSince, StateFile: h.stateFile, Textfile: h.textfile, CountryFile: h.countryFile,
+		Logger: capturedLog(h.logs)},
 		append([]jobOption{withClock(func() time.Time { return testNow })}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
@@ -224,22 +272,31 @@ func (h *harness) nodeState(t *testing.T) state {
 
 func (h *harness) writeOldTextfile(t *testing.T) {
 	t.Helper()
-	if err := os.WriteFile(h.textfile, []byte(metrics(99, testNow.Add(-time.Hour))), 0o600); err != nil {
+	if err := os.WriteFile(h.textfile, []byte(metrics(99, onlyUnknown(99), testNow.Add(-time.Hour))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (h *harness) assertOldTextfileKept(t *testing.T) {
 	t.Helper()
-	if got, err := os.ReadFile(h.textfile); err != nil || string(got) != metrics(99, testNow.Add(-time.Hour)) {
+	if got, err := os.ReadFile(h.textfile); err != nil || string(got) != metrics(99, onlyUnknown(99), testNow.Add(-time.Hour)) {
 		t.Fatalf("a failed run must leave the dashboard file as it was: %q, %v", got, err)
 	}
 }
 
+func onlyUnknown(n int) []countryCount {
+	return []countryCount{{country: unknownCountry, phones: n}}
+}
+
 func (h *harness) assertTextfile(t *testing.T, registered int) {
 	t.Helper()
-	if got, err := os.ReadFile(h.textfile); err != nil || string(got) != metrics(registered, testNow) {
-		t.Fatalf("textfile = %q, %v, want %q", got, err, metrics(registered, testNow))
+	h.assertTextfileCountries(t, registered, onlyUnknown(registered))
+}
+
+func (h *harness) assertTextfileCountries(t *testing.T, registered int, byCountry []countryCount) {
+	t.Helper()
+	if got, err := os.ReadFile(h.textfile); err != nil || string(got) != metrics(registered, byCountry, testNow) {
+		t.Fatalf("textfile = %q, %v, want %q", got, err, metrics(registered, byCountry, testNow))
 	}
 }
 
@@ -483,6 +540,23 @@ func TestJob_Run_AFailureLeavesTheStateAndTheDashboardFileAsTheyWere(t *testing.
 		{name: "the state cannot be read", setup: func(_ *testing.T, f *fakeStore) { f.getErr[stateKey] = errors.New("read down") },
 			want: "read the state from the bucket: read down"},
 		{name: "the list fails", setup: func(_ *testing.T, f *fakeStore) { f.listErr = errors.New("list down") }, want: "list the name registry: list down"},
+		{name: "the connection log list fails", setup: func(_ *testing.T, f *fakeStore) { f.logListErr = errors.New("log list down") },
+			want: "list the connection logs: log list down"},
+		{name: "a connection log read fails", setup: func(t *testing.T, f *fakeStore) {
+			key := logKeyAt(testNow.Add(-time.Hour), "0a")
+			f.putLog(t, key, testNow, phoneStart("p1", "192.0.2.7", testNow.Add(-time.Hour)))
+			f.getErr[key] = errors.New("log read down")
+		}, want: "log read down"},
+		{name: "a connection log read panics", setup: func(t *testing.T, f *fakeStore) {
+			key := logKeyAt(testNow.Add(-time.Hour), "0a")
+			f.putLog(t, key, testNow, phoneStart("p1", "192.0.2.7", testNow.Add(-time.Hour)))
+			f.get = func(_ context.Context, k string) error {
+				if k == key {
+					panic("log boom")
+				}
+				return nil
+			}
+		}, want: "crashed", wantLog: []string{`msg="` + logCrashedMsg + `"`, "panic=\"log boom\""}},
 		{name: "a read fails", setup: func(t *testing.T, f *fakeStore) {
 			f.putName(t, "ok", testSince, testSince, "gts")
 			f.getErr[namesPrefix+"bad"] = errors.New("read down")
@@ -738,7 +812,8 @@ func TestJob_Run_ReadsUpToTheParallelLimitAtOnce(t *testing.T) {
 
 func TestNewJob_RefusesMissingSettings(t *testing.T) {
 	t.Parallel()
-	valid := jobConfig{Store: newFakeStore(), EnrolledSince: testSince, StateFile: "/tmp/state.json", Textfile: "/tmp/x.prom", Logger: testLog()}
+	valid := jobConfig{Store: newFakeStore(), EnrolledSince: testSince, StateFile: "/tmp/state.json", Textfile: "/tmp/x.prom",
+		CountryFile: "/tmp/countries.csv", Logger: testLog()}
 	tests := []struct {
 		name   string
 		change func(*jobConfig)
@@ -749,10 +824,13 @@ func TestNewJob_RefusesMissingSettings(t *testing.T) {
 		{name: "no first day", change: func(c *jobConfig) { c.EnrolledSince = time.Time{} }, want: "the first counted day is missing"},
 		{name: "no state file", change: func(c *jobConfig) { c.StateFile = "" }, want: "the state file path is empty"},
 		{name: "no textfile", change: func(c *jobConfig) { c.Textfile = "" }, want: "the dashboard file path is empty"},
+		{name: "no country file", change: func(c *jobConfig) { c.CountryFile = "" }, want: "the DB-IP country file path is empty"},
 		{name: "no logger", change: func(c *jobConfig) { c.Logger = nil }, want: "the logger is missing"},
 		{name: "no clock", change: func(*jobConfig) {}, opts: []jobOption{withClock(nil)}, want: "the clock is missing"},
 		{name: "no time limit", change: func(*jobConfig) {}, opts: []jobOption{withTimeout(0)}, want: "the time limit 0s is not positive"},
 		{name: "no file writer", change: func(*jobConfig) {}, opts: []jobOption{withWriter(nil)}, want: "the file writer is missing"},
+		{name: "no log batch", change: func(*jobConfig) {}, opts: []jobOption{withLogBatch(0)}, want: "the connection logs read at once 0 is not positive"},
+		{name: "a negative log time", change: func(*jobConfig) {}, opts: []jobOption{withLogTime(-time.Second)}, want: "the time for reading connection logs -1s is negative"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -768,7 +846,7 @@ func TestNewJob_RefusesMissingSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a complete config must be accepted: %v", err)
 	}
-	if j.timeout != defaultTimeout || j.now == nil {
-		t.Fatalf("defaults = %s, clock set %v", j.timeout, j.now != nil)
+	if j.timeout != defaultTimeout || j.now == nil || j.logBatch != defaultLogBatch || j.logTime != defaultLogTime {
+		t.Fatalf("defaults = %s, %d, %s, clock set %v", j.timeout, j.logBatch, j.logTime, j.now != nil)
 	}
 }
